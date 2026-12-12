@@ -88,6 +88,41 @@ def gameplay_motion(path, cam_box=None, samples=24):
     return float(np.median(diffs)) if diffs else 99.0
 
 
+def full_cam_face(path, cam_box=None, samples=8):
+    """If the MAIN picture is the streamer's face (full-screen webcam / just chatting),
+    return the face's horizontal centre in pixels, else None. Faces inside the small
+    webcam box don't count, and small faces (game characters far away) don't either."""
+    import cv2
+    import numpy as np
+    cap = cv2.VideoCapture(path)
+    total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1
+    fh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or 1
+    casc = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    centers, seen = [], 0
+    for k in range(samples):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(total * (k + 0.5) / samples))
+        ok, frame = cap.read()
+        if not ok:
+            continue
+        seen += 1
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        faces = casc.detectMultiScale(gray, 1.1, 6, minSize=(fh // 7, fh // 7))
+        big = []
+        for (x, y, w, h) in faces:
+            cx, cy = x + w / 2, y + h / 2
+            if cam_box:
+                bx, by, bw, bh = cam_box
+                if bx <= cx <= bx + bw and by <= cy <= by + bh:
+                    continue                      # that's the small webcam, not the main picture
+            big.append((w * h, cx))
+        if big:
+            centers.append(max(big)[1])
+    cap.release()
+    if seen and len(centers) >= max(2, seen * 0.6) and np.std(centers) < fh * 0.15:
+        return float(np.median(centers))
+    return None
+
+
 def choose_layout(path, cam_box, words, duration, cfg):
     """'cam' when it's mostly talking over still gameplay, otherwise 'split'."""
     if not cam_box or not cfg.get("cam_focus", True) or duration <= 0:
@@ -422,16 +457,22 @@ def add_text_card(path, text, cfg, seconds=3.5):
 
 
 def render(src, out, words, cam_box, cfg, hook_text="", hook_audio=None, hook_len=0.0, duck=0.25,
-           layout="split", style=None, trim_start=0.0, duration=None):
+           layout="split", style=None, trim_start=0.0, duration=None, face_x=None):
     """words must already be relative to trim_start."""
     workdir = os.path.dirname(os.path.abspath(out))
-    if not cam_box:
+    if not cam_box and layout != "fullcam":
         layout = "split"
     build_ass(words, os.path.join(workdir, "captions.ass"), cfg, cam_box is not None, hook_text, hook_len,
               layout, style)
     (sw, sh), has_audio = probe(src)
 
-    if sh > sw:
+    if layout == "fullcam" and sh <= sw:
+        # full-screen webcam: one vertical crop centred on the streamer (no duplicate on top)
+        build_ass(words, os.path.join(workdir, "captions.ass"), cfg, False, hook_text, hook_len, "split", style)
+        cw = int(sh * W / H) // 2 * 2
+        cx = int(min(max(0, (face_x or sw / 2) - cw / 2), sw - cw)) // 2 * 2
+        v = (f"[0:v]crop={cw}:{sh}:{cx}:0,scale={W}:{H},setsar=1,ass=captions.ass[v]")
+    elif sh > sw:
         # already vertical (e.g. filmed on a phone): just fill the screen
         layout = "vertical"
         build_ass(words, os.path.join(workdir, "captions.ass"), cfg, False, hook_text, hook_len, "split", style)

@@ -167,13 +167,23 @@ def make_short(s, cfg, db, source_id, url, start=None, end=None, video=None, sco
         except Exception:
             pass
     layout = edit.choose_layout(raw, cam, words, voice.duration(raw), cfg["edit"])
+    face_x = None
+    if size[1] <= size[0] and s.get("webcam") != "none":
+        try:
+            face_x = edit.full_cam_face(raw, cam)        # full-screen webcam? don't show them twice
+        except Exception:
+            face_x = None
+        if face_x is not None:
+            layout = "fullcam"
     activity(f"editing a short for {name}")
     vertical = size[1] > size[0]
-    log("  rendering (" + ("vertical video, full screen" if vertical else "webcam focus" if layout == "cam"
-                            else f"webcam {cam}" if cam else "no webcam, blurred layout") + ")")
+    log("  rendering (" + ("vertical video, full screen" if vertical else
+                            "full-screen webcam, one crop" if layout == "fullcam" else
+                            "webcam focus" if layout == "cam" else
+                            f"webcam {cam}" if cam else "no webcam, blurred layout") + ")")
     style = edit.pick_style(cfg["edit"])
     edit.render(raw, out, words, cam, cfg["edit"], hook_text, hook_audio, hook_len, vo.get("duck_volume", 0.25),
-                layout, style, t0, t1 - t0)
+                layout, style, t0, t1 - t0, face_x)
 
     credit = s.get("credit") or ""
     tags = [f"#{safe(name).lower().replace('_', '')}", "#twitch", "#streamerclips", "#gaming"]
