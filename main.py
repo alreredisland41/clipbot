@@ -177,6 +177,19 @@ def make_short(s, cfg, db, source_id, url, start=None, end=None, video=None, sco
                 return "boring"
         except Exception:
             pass
+    # jump cuts: shrink dead air (no talking, no sudden sounds) down to a quick beat
+    if cfg["edit"].get("cut_silence", True):
+        try:
+            wfile = [(a + t0, b + t0, w) for a, b, w in words]           # back to clip-file time
+            keep = edit.dead_air_plan(raw, wfile, t0, t1, cfg["edit"])
+            removed = (t1 - t0) - sum(b - a for a, b in keep)
+            if removed >= 1.5 and len(keep) > 1:
+                raw_cut = edit.apply_cuts(raw, os.path.join(d, "raw_cut.mp4"), keep)
+                words = edit.remap_words(wfile, keep)
+                log(f"  cut {removed:.1f}s of dead air ({len(keep) - 1} pause{'s' if len(keep) > 2 else ''})")
+                raw, t0, t1 = raw_cut, 0.0, sum(b - a for a, b in keep)
+        except Exception as e:
+            log(f"  dead-air cut skipped ({e})")
     layout = edit.choose_layout(raw, cam, words, voice.duration(raw), cfg["edit"])
     face_x = None
     if size[1] <= size[0] and s.get("webcam") != "none":

@@ -79,7 +79,9 @@ moved looked played tried came went seen gave took told asked called started wan
 whole whatever somehow someone everyone anyone nobody everybody probably definitely seriously
 literally instead without within behind beside across inside outside toward towards though although
 better worse best worst great nice cool funny hard easy fast slow close away again almost
-minute minutes second seconds hour hours today tomorrow yesterday night stream streams""".split())
+minute minutes second seconds hour hours today tomorrow yesterday night stream streams
+explore believe remember happen happens happened understand imagine appear appears disappear
+creepy scary weird random serious crazy insane stupid literally finally suddenly quickly""".split())
 
 
 def keywords(transcript, streamer=""):
@@ -93,7 +95,7 @@ def keywords(transcript, streamer=""):
     repeated = [w for w, c in sorted(counts.items(), key=lambda kv: (-kv[1], -len(kv[0]))) if c >= 2]
     if repeated:
         return repeated[:2]
-    long_once = sorted({w for w in good if len(w) >= 6}, key=len, reverse=True)
+    long_once = sorted({w for w in good if len(w) >= 5}, key=len, reverse=True)
     return long_once[:1]
 
 

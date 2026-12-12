@@ -88,6 +88,80 @@ def gameplay_motion(path, cam_box=None, samples=24):
     return float(np.median(diffs)) if diffs else 99.0
 
 
+def frame_db(path, t0, t1, sr=8000, fps=20):
+    """Loudness (dB) every 1/20 s between t0 and t1."""
+    import numpy as np
+    out = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t0:.2f}", "-i", path, "-t", f"{max(0.1, t1 - t0):.2f}",
+                          "-vn", "-ac", "1", "-ar", str(sr), "-f", "s16le", "-"], capture_output=True).stdout
+    a = np.frombuffer(out[: len(out) // 2 * 2], dtype=np.int16).astype(np.float32)
+    fl = sr // fps
+    if len(a) < fl:
+        return np.zeros(0)
+    fr = a[: len(a) // fl * fl].reshape(-1, fl)
+    return 20 * np.log10(np.sqrt((fr * fr).mean(axis=1)) + 1.0)
+
+
+def dead_air_plan(path, words, t0, t1, cfg):
+    """Which parts to keep: cut gaps with no talking and no sudden sounds down to a short beat.
+    words are relative to the clip file. Returns [(start, end)] to keep, in clip-file seconds."""
+    import numpy as np
+    min_gap = float(cfg.get("silence_min", 1.2))
+    beat = float(cfg.get("silence_keep", 0.35))
+    db = frame_db(path, t0, t1)
+    if not len(db):
+        return [(t0, t1)]
+    fps = 20
+    active = np.zeros(len(db), bool)
+    for a, b, _ in words:                                  # talking (with a little padding)
+        i0, i1 = int((a - t0 - 0.15) * fps), int((b - t0 + 0.2) * fps)
+        active[max(0, i0):max(0, i1)] = True
+    base = float(np.median(db))
+    active |= db > base + float(cfg.get("silence_event_db", 6))   # sounds that stand out (screams, bangs...)
+    keep, i, n = [], 0, len(db)
+    cut_from = None
+    runs = []
+    while i < n:                                           # find quiet runs
+        if not active[i]:
+            j = i
+            while j < n and not active[j]:
+                j += 1
+            runs.append((i, j))
+            i = j
+        else:
+            i += 1
+    pos = t0
+    for i, j in runs:
+        a, b = t0 + i / fps, t0 + j / fps
+        if b - a < min_gap or a <= t0 + 0.05 or b >= t1 - 0.05:   # short pauses and the clip edges stay
+            continue
+        keep.append((pos, a + beat / 2))
+        pos = b - beat / 2
+    keep.append((pos, t1))
+    return [(a, b) for a, b in keep if b - a > 0.05]
+
+
+def apply_cuts(src, out, keep):
+    """Write a new clip made of only the kept parts (jump cuts)."""
+    sel = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in keep)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", src,
+                    "-vf", f"select='{sel}',setpts=N/FRAME_RATE/TB",
+                    "-af", f"aselect='{sel}',asetpts=N/SR/TB",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "192k", out], check=True)
+    return out
+
+
+def remap_words(words, keep):
+    """Move caption timings to match the cut clip."""
+    out, offset = [], 0.0
+    for a, b in keep:
+        for s, e, w in words:
+            if a <= s < b:
+                out.append((s - a + offset, min(e, b) - a + offset, w))
+        offset += b - a
+    return out
+
+
 def full_cam_face(path, cam_box=None, samples=8):
     """If the MAIN picture is the streamer's face (full-screen webcam / just chatting),
     return the face's horizontal centre in pixels, else None. Faces inside the small

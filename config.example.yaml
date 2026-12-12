@@ -82,7 +82,10 @@ edit:
   max_seconds: 59
   font: Arial Black
   font_size: 88
-  rotate_styles: true        # vary caption looks so shorts don't look mass-produced
+  rotate_styles: true
+  cut_silence: true          # jump-cut dead air (no talking, no sudden sounds) inside clips
+  silence_min: 1.2           # quiet gaps longer than this (seconds) get cut
+  silence_keep: 0.35         # leave this much of a beat so payoffs still land        # vary caption looks so shorts don't look mass-produced
   words_per_caption: 3
   highlight_color: "&H00FFFF&"   # ASS colour BGR -> yellow
 
