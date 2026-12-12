@@ -312,7 +312,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/update":
             control.state["update_now"] = True
             control.wake.set()
-            control.log("📱 checking for updates")
+            act = control.state.get("activity") or ""
+            control.log("📱 checking for updates" + ("" if act in ("idle", "paused") else
+                        f" - ClipBot is busy ({act}), it will check as soon as that's done"))
             return
         if path == "/api/approval":
             db.set_meta("require_approval", "1" if data.get("required") else "0")

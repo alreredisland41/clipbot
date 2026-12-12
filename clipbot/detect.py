@@ -150,6 +150,12 @@ def find_moments(loud, chat, d, feats=None):
         parts["chat"] = d["weight_chat"] * _z(c - _smooth(c, 300))
     score = sum(parts.values())
     before, after, gap = d["clip_before"], d["clip_after"], d["min_gap"]
+    # Twitch mutes parts of past streams (copyrighted music). Those seconds are dead silent.
+    # Never pick a moment that touches them - and the sudden "un-mute" isn't a jumpscare.
+    muted = (np.asarray(loud) < float(d.get("mute_db", 12))).astype(np.float32)
+    if muted.any():
+        near = np.convolve(muted, np.ones(before + after + 1), mode="same") > 1.5
+        score = np.where(near, -1e9, score)
     picks = []
     floor = float(d.get("min_moment_score", 5.0))      # skip moments that aren't clearly exciting
     for i in np.argsort(score)[::-1]:

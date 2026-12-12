@@ -67,7 +67,8 @@ detection:
   weight_scream: 0.8         # loud + high-pitched (screams)
   weight_laugh: 1.0          # steady ha-ha-ha bursts (laughter)
   min_moment_score: 5.0      # higher = only the most exciting moments (fewer, better shorts)
-  skip_boring: true          # drop clips where the screen is still and nobody's talking
+  skip_boring: true
+  mute_db: 12                # quieter than this = muted by Twitch (skipped)          # drop clips where the screen is still and nobody's talking
 
 transcribe:
   model: medium              # tiny | base | small | medium | large-v3 (bigger = slower, better captions)

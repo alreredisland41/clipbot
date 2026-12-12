@@ -88,6 +88,17 @@ def make_short(s, cfg, db, source_id, url, start=None, end=None, video=None, sco
     raw = sources.download_video(url, os.path.join(d, "raw"), start,
                                  (end + extend) if end is not None else None)
 
+    # muted audio check (Twitch mutes copyrighted music in past streams)
+    try:
+        ld = detect.audio_loudness(raw)
+        muted = int((ld < float(cfg["detection"].get("mute_db", 12))).sum())
+        if len(ld) and muted >= 3:
+            log(f"  skipped: audio is muted for {muted}s of this clip (Twitch muted it)")
+            db.add_moment(video, start, end, name)
+            shutil.rmtree(d, ignore_errors=True)
+            return "muted"
+    except Exception:
+        pass
     activity(f"writing captions for {name}")
     log("  transcribing")
     tc = cfg["transcribe"]
