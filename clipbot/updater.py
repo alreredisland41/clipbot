@@ -38,9 +38,31 @@ def _api(url):
 
 
 def latest(repo, branch="main"):
-    c = _api(f"https://api.github.com/repos/{repo}/commits/{branch}")
-    return {"sha": c["sha"], "date": c["commit"]["committer"]["date"],
-            "message": c["commit"]["message"].splitlines()[0][:120]}
+    """Newest version on GitHub. Uses git's own address (not the rate-limited API) to get the
+    version id, and the public commits feed for its description."""
+    import re
+    r = requests.get(f"https://github.com/{repo}.git/info/refs?service=git-upload-pack", timeout=20,
+                     headers={"User-Agent": "git/2.40 ClipBot"})
+    r.raise_for_status()
+    m = re.search(rb"([0-9a-f]{40}) refs/heads/" + re.escape(branch.encode()) + rb"\b", r.content)
+    if not m:
+        raise RuntimeError(f"branch '{branch}' not found in {repo}")
+    sha = m.group(1).decode()
+    message, date = "new version", ""
+    try:
+        feed = requests.get(f"https://github.com/{repo}/commits/{branch}.atom", timeout=20,
+                            headers={"User-Agent": "ClipBot"}).text
+        entry = feed.split("<entry>", 1)[1] if "<entry>" in feed else ""
+        t = re.search(r"<title>\s*(.*?)\s*</title>", entry, re.S)
+        d = re.search(r"<updated>(.*?)</updated>", entry)
+        if t:
+            import html
+            message = html.unescape(t.group(1)).splitlines()[0][:120]
+        if d:
+            date = d.group(1)
+    except Exception:
+        pass
+    return {"sha": sha, "date": date, "message": message}
 
 
 def check(cfg):
