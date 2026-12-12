@@ -1,0 +1,753 @@
+"""ClipBot: finds hype moments from approved streamers, makes vertical shorts, uploads them.
+
+    python main.py              run forever (leave it on)
+    python main.py --once       one pass, then stop
+    python main.py --no-upload  make shorts but don't upload (good for a first test)
+    python main.py --upload-only
+    python main.py --stats      what it remembers + disk use
+
+While it runs, open the phone panel address it prints (add it to your home screen).
+"""
+import argparse
+import json
+import os
+import random
+
+# quiet harmless model-download warnings
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+os.environ.setdefault("HF_HUB_DISABLE_IMPLICIT_TOKEN", "1")
+import warnings
+warnings.filterwarnings("ignore", module="huggingface_hub")
+import re
+import shutil
+import sys
+import time
+import traceback
+
+import yaml
+
+from clipbot import control, dashboard, dedup, detect, edit, notify, sources, updater, voice, writer
+from clipbot.control import activity, log, my_videos_folder, own_streamer
+from clipbot.db import DB
+from clipbot.kick import Kick, KickBlocked
+from clipbot.transcribe import transcribe
+
+
+
+def _size(path):
+    """File size, or 0 if the file vanished (downloads delete temp pieces constantly)."""
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+def panel_link(cfg):
+    return (cfg.get("dashboard") or {}).get("public_url") or None
+
+
+def safe(s):
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", s)[:60]
+
+
+def tighten(words, length, nominal_end=None, max_extra=6.0):
+    """Cut dead air at the start; let the last sentence finish instead of chopping it.
+    Returns (trim_start, trim_end) in seconds relative to the downloaded clip."""
+    start = 0.0
+    if words and 1.2 < words[0][0] < 6:
+        start = max(0.0, words[0][0] - 0.4)
+    end = length
+    if nominal_end is not None and nominal_end < length:
+        end = nominal_end
+        spoken = [w for w in words if w[0] < nominal_end + max_extra]
+        for i, w in enumerate(spoken):
+            if w[0] < end and w[1] + 0.5 > end:            # a word crosses the cut: finish it
+                end = w[1] + 0.5
+                for nxt in spoken[i + 1:]:                 # and keep going while the sentence flows
+                    if nxt[0] - (end - 0.5) > 0.5:
+                        break
+                    end = nxt[1] + 0.5
+                break
+        end = min(end, nominal_end + max_extra, length)
+    return start, end
+
+
+def make_short(s, cfg, db, source_id, url, start=None, end=None, video=None, score=0.0,
+               context="", extend=0.0, kind=""):
+    """Make one short. Checks memory before downloading and again before rendering."""
+    name = s["name"]
+    dd = cfg.get("dedup", {})
+    # Check 1 (free): have we already used this stretch of this video?
+    if db.overlaps(video, start, end, dd.get("min_overlap", 0.3)):
+        log(f"  skip: already used {video} around {start:.0f}s")
+        return "duplicate"
+    d = os.path.join(cfg["work_dir"], safe(name), safe(source_id) + (f"_{int(start)}" if start else ""))
+    os.makedirs(d, exist_ok=True)
+    out = os.path.join(d, "short.mp4")
+    activity(f"downloading a moment from {name}")
+    log(f"  downloading {url}" + (f" [{start:.0f}s-{end:.0f}s]" if start is not None else ""))
+    raw = sources.download_video(url, os.path.join(d, "raw"), start,
+                                 (end + extend) if end is not None else None)
+
+    activity(f"writing captions for {name}")
+    log("  transcribing")
+    tc = cfg["transcribe"]
+    words, text = transcribe(raw, tc["model"], tc["device"])
+
+    # Check 2: does what's said match a short we already made (e.g. same stream on YouTube)?
+    fp = dedup.fingerprint(text)
+    twin = dedup.find_duplicate(fp, db.fingerprints(name), dd.get("text_similarity", 0.5))
+    if twin:
+        log(f"  skip: same moment as an earlier short (\"{twin['title']}\")")
+        db.add_moment(video, start, end, name)
+        shutil.rmtree(d, ignore_errors=True)
+        return "duplicate"
+
+    # tighten: skip dead air at the start, finish the last sentence at the end
+    length = voice.duration(raw)
+    nominal = (end - start) if (start is not None and end is not None and extend) else None
+    t0, t1 = tighten(words, length, nominal, extend)
+    t1 = min(t1, t0 + float(cfg["edit"].get("max_seconds", 59)))
+    words = [(a - t0, b - t0, w) for a, b, w in words if a >= t0 - 0.05 and a < t1]
+    log(f"  clip {t1 - t0:.0f}s (trimmed {t0:.1f}s of dead air)" if t0 else f"  clip {t1 - t0:.0f}s")
+
+    recent_titles = [r[0] for r in db.c.execute("SELECT title FROM clips WHERE streamer=?", (name,))]
+    meta = writer.write_meta(name, text, cfg["llm"], context, avoid=recent_titles, kind=kind)
+    hook_audio, hook_len, hook_text = None, 0.0, ""
+    vo = cfg.get("voiceover") or {}
+    if meta.get("hook"):
+        hook_text = meta["hook"]                     # shown on screen as a text hook
+        if vo.get("enabled", False):                 # spoken too, only if you turned it on
+            hook_audio, hook_len = voice.speak(hook_text, vo["voice"], os.path.join(d, "hook.mp3"))
+
+    size, _ = edit.probe(raw)
+    cam = edit.resolve_webcam(s.get("webcam", "auto"), raw, size)
+    if s.get("webcam", "auto") == "auto":
+        frames = os.path.join(cfg["work_dir"], "frames")
+        os.makedirs(frames, exist_ok=True)
+        aref = os.path.join(frames, re.sub(r"[^A-Za-z0-9_-]", "_", name) + "_autocam.png")
+        last = json.loads(db.get_meta("auto_cam_last", "{}"))
+        if cam:      # found it: remember the spot and what it looks like
+            try:
+                edit.save_ref_from_video(raw, cam, aref)
+                last[name] = [cam[0] / size[0], cam[1] / size[1], cam[2] / size[0], cam[3] / size[1]]
+                db.set_meta("auto_cam_last", json.dumps(last))
+            except Exception:
+                pass
+        elif name in last and os.path.exists(aref):   # missed it: check the last known spot
+            try:
+                guess = edit.resolve_webcam(last[name], raw, size)
+                box, why = edit.verify_cam(raw, guess, aref)
+                if why.startswith("camera is where") or why.startswith("camera MOVED"):
+                    cam = box
+                    log(f"  face finder missed the webcam - found it at its usual spot ({why})")
+            except Exception:
+                pass
+    if isinstance(s.get("webcam"), list):
+        refs = edit.cam_refs_dir(cfg["work_dir"], name)
+        old_ref = os.path.join(cfg["work_dir"], "frames", re.sub(r"[^A-Za-z0-9_-]", "_", name) + "_cam.png")
+        if not os.path.isdir(refs) and os.path.exists(old_ref):      # camera picture saved by an older version
+            os.makedirs(refs, exist_ok=True)
+            shutil.copy(old_ref, os.path.join(refs, "you.png"))
+        try:
+            cam, why = edit.find_cam(raw, cam, refs)
+            log(f"  camera: {why}")
+        except Exception as e:
+            log(f"  camera check skipped ({e})")
+    # boring filter: automatic picks where the screen is still AND hardly anyone talks get dropped
+    strong_event = kind in ("jumpscare", "scream", "laughing")      # these already passed the quality bar
+    if score < 500 and not strong_event and cfg["detection"].get("skip_boring", True):
+        try:
+            motion = edit.gameplay_motion(raw, cam)
+            talk = len(words) / max(1.0, t1 - t0)
+            if motion < 1.5 and talk < 1.0:
+                log(f"  skipped: nothing happening (gameplay motion {motion:.1f}, talking {talk:.1f} words/s)")
+                db.add_moment(video, start, end, name)
+                shutil.rmtree(d, ignore_errors=True)
+                return "boring"
+        except Exception:
+            pass
+    layout = edit.choose_layout(raw, cam, words, voice.duration(raw), cfg["edit"])
+    activity(f"editing a short for {name}")
+    vertical = size[1] > size[0]
+    log("  rendering (" + ("vertical video, full screen" if vertical else "webcam focus" if layout == "cam"
+                            else f"webcam {cam}" if cam else "no webcam, blurred layout") + ")")
+    style = edit.pick_style(cfg["edit"])
+    edit.render(raw, out, words, cam, cfg["edit"], hook_text, hook_audio, hook_len, vo.get("duck_volume", 0.25),
+                layout, style, t0, t1 - t0)
+
+    credit = s.get("credit") or ""
+    tags = [f"#{safe(name).lower().replace('_', '')}", "#twitch", "#streamerclips", "#gaming"]
+    if meta.get("game"):
+        tags.insert(1, "#" + re.sub(r"[^a-z0-9]", "", meta["game"].lower()))
+    if s.get("local"):
+        tags = [t for t in tags if t not in ("#twitch", "#streamerclips")] + ["#shorts"]
+        desc = f"{meta['title']}\n\n" + " ".join(tags[:5])
+    else:
+        desc = (f"{meta['title']}\n\nClip from {name}'s stream. Go support them: {credit}\n\n"
+                + " ".join(tags[:5]))
+    db.add_clip(name, source_id, out, meta["title"], desc, meta.get("tags", []), fp, video, start, end, score)
+    db.add_moment(video, start, end, name)
+    log(f"  ✔ made: {meta['title']}")
+    control.jobs_wake.set()          # upload it now (if no approval is needed) without waiting for the scan
+    need = control.require_approval(cfg, db)
+    notify.push(cfg, f"New short: {name}", meta["title"] + ("\nTap to approve it" if need else ""),
+                panel_link(cfg))
+    # keep only the finished short; everything else in the folder goes
+    for f in os.listdir(d):
+        if f != "short.mp4" and not (cfg.get("keep_raw_files") and f.startswith("raw")):
+            os.remove(os.path.join(d, f))
+    return "done"
+
+
+def process_streamer(s, cfg, db, twitch):
+    if s.get("local"):          # your own videos are handled when you upload/drop them
+        return
+    if not s.get("approved"):
+        log(f"SKIP {s['name']}: no 'permission' note")
+        return
+    if not s.get("enabled", True):
+        return
+    log(f"== {s['name']}")
+    activity(f"checking {s['name']}")
+    det = cfg["detection"]
+    waiting = db.waiting_count()
+    if waiting >= det.get("max_waiting", 25):
+        log(f"  {waiting} shorts already waiting to upload - not making more until some go up")
+        return
+
+    # 1) Clips viewers already made on Twitch (cheapest and usually the best moments)
+    if twitch and s.get("twitch") and det["use_twitch_clips"]:
+        for c in twitch.top_clips(s["twitch"], det["twitch_clip_hours"], det["twitch_clips_per_check"]):
+            sid = "twclip:" + c["id"]
+            if db.seen(sid) or c["view_count"] < det["twitch_clip_min_views"]:
+                continue
+            # where this clip sits inside its VOD, so the VOD scan won't pick it again
+            video, a, b = None, None, None
+            if c.get("video_id") and c.get("vod_offset") is not None:
+                video = "twitch:" + c["video_id"]
+                a, b = float(c["vod_offset"]), float(c["vod_offset"]) + float(c.get("duration") or 30)
+            try:
+                if db.overlaps(video, a, b):
+                    log(f"  skip clip {c['id']}: moment already used")
+                else:
+                    # viewer-picked clips rank above auto-found moments; more views = better
+                    import math
+                    make_short(s, cfg, db, sid, c["url"], video=video,
+                               score=50 + 10 * math.log10(max(1, c["view_count"])),
+                               context=c.get("title", ""))
+                    db.add_moment(video, a, b, s["name"])
+                db.mark(sid, s["name"])
+            except Exception as e:
+                log(f"  clip failed: {e}")
+                db.mark_failed(sid, s["name"])
+
+    # 1b) Most-viewed Kick clips
+    kick = None
+    if s.get("kick"):
+        kc = cfg.get("kick") or {}
+        kick = Kick(kc.get("cookies_from_browser", ""))
+        if det["use_twitch_clips"]:
+            try:
+                for c in kick.top_clips(s["kick"], det["twitch_clips_per_check"]):
+                    sid = "kickclip:" + c["id"]
+                    if db.seen(sid) or c["view_count"] < det["twitch_clip_min_views"]:
+                        continue
+                    try:
+                        import math
+                        make_short(s, cfg, db, sid, c["direct_url"] or c["url"],
+                                   score=50 + 10 * math.log10(max(1, c["view_count"])), context=c["title"])
+                        db.mark(sid, s["name"])
+                    except Exception as e:
+                        log(f"  kick clip failed: {e}")
+                        db.mark_failed(sid, s["name"])
+            except KickBlocked as e:
+                log(f"  Kick clips: {e}. Tip: set kick: cookies_from_browser: firefox in config.yaml, "
+                    "or paste Kick links in the Clip tab.")
+                kick = None
+
+    # 2) Scan full VODs for loud moments + chat spikes
+    feeds = []
+    if s.get("kick") and kick:
+        feeds.append("kick:" + s["kick"])
+    if s.get("twitch"):
+        feeds.append(f"https://www.twitch.tv/{s['twitch']}/videos?filter=archives&sort=time")
+    if s.get("youtube"):
+        feeds += sources.youtube_feeds(s["youtube"], det.get("youtube_videos", False))
+    for feed in feeds:
+        try:
+            # newest first; older ones get worked through a few per check
+            n = max(det["vods_per_check"], det.get("look_back", 1))
+            vods = kick.vods(feed[5:], n) if feed.startswith("kick:") else sources.list_recent_vods(feed, n)
+        except KickBlocked as e:
+            log(f"  Kick streams: {e}. Tip: set kick: cookies_from_browser: firefox in config.yaml.")
+            continue
+        except Exception as e:
+            log(f"  couldn't list {feed}: {e}")
+            continue
+        todo = [v for v in vods if not v.get("live") and not db.seen(v["id"])][:det["vods_per_check"]]
+        if any(v.get("live") for v in vods):
+            log("  skipping a stream that's still live - it gets scanned once it ends")
+        left = sum(1 for v in vods if not v.get("live") and not db.seen(v["id"])) - len(todo)
+        if left > 0:
+            site = ("Kick" if feed.startswith("kick:") else "Twitch" if "twitch.tv" in feed
+                    else ("YouTube videos" if feed.endswith("/videos") else "YouTube streams"))
+            log(f"  {left} older {site} left to scan - more next check")
+        for v in todo:
+            if db.waiting_count() >= det.get("max_waiting", 25):
+                log("  upload queue is full - pausing scans")
+                return
+            log(f" scanning VOD: {v['title'][:70]}")
+            activity(f"scanning a {s['name']} stream for hype moments")
+            d = os.path.join(cfg["work_dir"], safe(s["name"]), safe(v["id"]))
+            os.makedirs(d, exist_ok=True)
+            try:
+                log("  downloading stream audio (can take 10-30 min for long streams)")
+                audio = sources.download_audio(v["url"], os.path.join(d, "audio"))
+                try:
+                    feats = detect.audio_features(audio)
+                    loud = feats["loud"]
+                finally:
+                    os.remove(audio)        # the big file never stays on disk
+                chat = None
+                if det.get("use_chat", True):
+                    activity(f"reading chat replay for a {s['name']} stream")
+                    log("  reading chat replay (max %d min)" % det.get("chat_max_minutes", 10))
+                    chat = detect.chat_activity(v["url"], len(loud), det["chat_lag"],
+                                                det.get("chat_max_minutes", 10))
+                moments = detect.find_moments(loud, chat, det, feats)
+                log(f"  found {len(moments)} moments (chat {'used' if chat is not None else 'not available'})")
+                if moments:
+                    log("  moments: " + ", ".join(f"{k} @{(a + det['clip_before']) // 60}m" for a, b, sc, k in moments))
+                for a, b, score, kind in moments:
+                    try:
+                        make_short(s, cfg, db, v["id"], v["url"], a, b, v["video"], score=score, kind=kind,
+                                   context=v.get("title", ""),
+                                   extend=float(det.get("finish_sentence", 6)))
+                    except Exception as e:
+                        log(f"  moment at {a}s failed: {e}")
+                db.mark(v["id"], s["name"])
+            except Exception:
+                log("  VOD failed (will retry next round, up to 3 times):\n" + traceback.format_exc())
+                notify.push(cfg, "ClipBot problem", f"Couldn't scan a {s['name']} stream. It'll retry.")
+                db.mark_failed(v["id"], s["name"])
+
+
+def process_local(s, cfg, db, path, count=0, start=None, end=None):
+    """Make shorts from one of your own video files."""
+    key = "local:" + sources.local_key(path)
+    det = cfg["detection"]
+    length = sources.video_length(path) or 0
+    fname = os.path.basename(path)
+    if start is not None:                                    # you picked the moment
+        return make_short(s, cfg, db, f"{key}:{int(start)}", path, start, end or start + 40, key,
+                          score=1000, context=fname)
+    if length <= float(cfg["edit"].get("max_seconds", 59)) + 1:   # short video: use the whole thing
+        return make_short(s, cfg, db, key, path, 0, length, key, score=500, context=fname)
+    activity(f"finding the best moments in {fname}")
+    log(f"  scanning your video {fname} ({length / 60:.0f} min) for the best moments")
+    feats = detect.audio_features(path)
+    loud = feats["loud"]
+    n = count or int((cfg.get("my_videos") or {}).get("shorts_per_video", 4))
+    gap = max(30.0, min(float(det["min_gap"]), length / (n * 2)))   # shorter videos: moments can be closer
+    moments = detect.find_moments(loud, None, dict(det, clips_per_vod=n, min_gap=gap), feats)
+    if not moments:                                          # nothing stood out: take the loudest bit
+        mid = float(loud.argmax()) if len(loud) else length / 2
+        moments = [(max(0, mid - 15), min(length, mid + 12), 1.0, "hype")]
+    log(f"  found {len(moments)} moments")
+    results = []
+    for a, b, score, kind in moments:
+        try:
+            results.append(make_short(s, cfg, db, key, path, a, b, key, score=score, kind=kind, context=fname,
+                                      extend=float(det.get("finish_sentence", 6))))
+        except Exception as e:
+            log(f"  moment at {a:.0f}s failed: {e}")
+    db.mark(key, s["name"])
+    return "done" if "done" in results else (results[0] if results else "failed")
+
+
+def queue_dropped_videos(cfg, db):
+    """Videos you drop into the my_videos folder on your PC get queued automatically."""
+    folder = my_videos_folder(cfg)
+    for f in sorted(os.listdir(folder)):
+        path = os.path.join(folder, f)
+        if not f.lower().endswith(sources.VIDEO_EXTS) or not os.path.isfile(path):
+            continue
+        if db.has_job_for(path) or db.seen("local:" + sources.local_key(path)):
+            continue
+        if time.time() - os.path.getmtime(path) < 20:          # still being copied in
+            continue
+        name = own_streamer(cfg, db, db.get_meta("my_name"), path)
+        db.add_job(path, name)
+        log(f"📁 new video in my_videos: {f} - queued")
+
+
+def run_phone_jobs(cfg, db):
+    """Clips you sent from your phone. These run even while ClipBot is paused."""
+    while True:
+        job = db.next_job()
+        if not job:
+            return
+        names = {x["name"]: x for x in control.all_streamers(cfg, db)}
+        s = names.get(job["streamer"])
+        if not s or not s["approved"]:
+            db.set_job(job["id"], "failed", "streamer not found or not allowed")
+            continue
+        db.set_job(job["id"], "working")
+        log(f"📱 working on clip request #{job['id']}")
+        try:
+            if sources.is_local(job["url"]):                  # your own video file
+                result = process_local(s, cfg, db, job["url"], job.get("count") or 0, job["start"], job["end"])
+                db.set_job(job["id"], result, "already made shorts of this video" if result == "duplicate" else None)
+                continue
+            if job["start"] is None:
+                length = sources.video_length(job["url"])
+                if length and length > 180:
+                    raise ValueError("that's a full stream - add the start time of the moment")
+            result = make_short(s, cfg, db, f"phone:{job['id']}", job["url"], job["start"], job["end"],
+                                sources.video_key_for(job["url"]) if job["start"] is not None else None,
+                                score=1000)          # you picked it yourself = best
+            db.set_job(job["id"], result, "already made a short of this moment" if result == "duplicate" else None)
+        except Exception as e:
+            log(f"  clip request failed: {e}")
+            db.set_job(job["id"], "failed", str(e)[:200])
+            notify.push(cfg, "Clip request failed", str(e)[:200])
+
+
+def phone_worker(cfg, db_path, uploads=True):
+    """Runs phone clip requests and approved uploads right away, even while a long scan is going."""
+    import threading
+    db = DB(db_path)
+
+    def loop():
+        while True:
+            woken = control.jobs_wake.wait(10)
+            control.jobs_wake.clear()
+            try:
+                before = db.stats()["shorts made"]
+                queue_dropped_videos(cfg, db)
+                run_phone_jobs(cfg, db)
+                made = db.stats()["shorts made"] > before
+                if uploads and (woken or made) and not control.is_paused(db):
+                    upload_pending(cfg, db)
+            except Exception:
+                log("phone request failed:\n" + traceback.format_exc())
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def maybe_update(cfg, db, force=False):
+    """Check GitHub for a new ClipBot version and install it when nothing is in the middle of happening."""
+    au = cfg.get("auto_update") or {}
+    if not au.get("repo"):
+        if force:
+            log("⬆ auto-update isn't set up yet (auto_update: repo in config.yaml)")
+        return
+    last = float(db.get_meta("update_checked", "0"))
+    if not force and time.time() - last < float(au.get("check_minutes", 30)) * 60:
+        return
+    db.set_meta("update_checked", time.time())
+    try:
+        new, msg = updater.check(cfg)
+    except Exception as e:
+        log(f"⬆ couldn't check for updates ({str(e)[:100]})")
+        return
+    skip = db.get_meta("update_skip", "")
+    if not new or new["sha"] == skip:
+        if force:
+            log(f"⬆ ClipBot is {msg if not new else 'on the version you rolled back to'}")
+        return
+    busy = db.c.execute("SELECT COUNT(*) FROM jobs WHERE status='working'").fetchone()[0]
+    if busy or control.upload_lock.locked():
+        log("⬆ update ready - waiting until the current short/upload finishes")
+        return
+    log(f"⬆ installing update: {new['message']}")
+    try:
+        updater.install(cfg, new)
+    except Exception as e:
+        log(f"⬆ update failed, keeping the current version ({str(e)[:150]})")
+        notify.push(cfg, "ClipBot update failed", str(e)[:150], priority="high")
+        return
+    notify.push(cfg, "ClipBot updated", new["message"])
+    log("⬆ update installed - restarting ClipBot")
+    sys.exit(updater.RESTART_CODE)
+
+
+def _remove_short(db, row):
+    folder = os.path.dirname(row["path"] or "")
+    if folder and os.path.isdir(folder):
+        shutil.rmtree(folder, ignore_errors=True)
+    db.file_gone(row["id"])
+
+
+def housekeeping(cfg, db):
+    """Delete video files we no longer need. The memory of them stays in the database."""
+    st = cfg.get("storage", {})
+    freed = 0
+    enabled = [p for p in ("youtube", "tiktok") if cfg["upload"][p]["enabled"]]
+    if st.get("delete_after_upload", True):
+        for r in db.finished(enabled):
+            freed += os.path.getsize(r["path"]) if os.path.exists(r["path"]) else 0
+            _remove_short(db, r)
+    for r in db.rejected_with_files():          # you said no on your phone
+        freed += os.path.getsize(r["path"]) if os.path.exists(r["path"]) else 0
+        _remove_short(db, r)
+    for r in db.stale(st.get("delete_unuploaded_after_days", 14)):
+        freed += os.path.getsize(r["path"]) if os.path.exists(r["path"]) else 0
+        _remove_short(db, r)
+    # leftovers from crashes: half-downloaded files and empty folders
+    work = cfg["work_dir"]
+    for root, dirs, files in os.walk(work, topdown=False):
+        if os.path.abspath(root).startswith(os.path.abspath(os.path.join(work, "backups"))):
+            continue
+        for f in files:
+            p = os.path.join(root, f)
+            if f.endswith((".part", ".ytdl", ".temp")) or f.startswith(("audio.", "raw.")):
+                if time.time() - os.path.getmtime(p) > 86400:
+                    freed += os.path.getsize(p)
+                    os.remove(p)
+        if root != work and not os.listdir(root):
+            os.rmdir(root)
+    if freed:
+        log(f"cleanup freed {freed / 1e6:.0f} MB")
+    b = db.backup_if_due(os.path.join(work, "backups"), st.get("backups_to_keep", 7))
+    if b:
+        log(f"memory backed up to {b}")
+
+
+def show_stats(cfg, db):
+    for k, v in db.stats().items():
+        print(f"  {k:<28}{v}")
+    total = sum(_size(os.path.join(r, f)) for r, _, fs in os.walk(cfg["work_dir"]) for f in fs)
+    print(f"  {'disk used by work folder':<28}{total / 1e6:.1f} MB")
+    print(f"  {'memory file size':<28}{os.path.getsize(db.path) / 1e3:.0f} KB")
+
+
+def pick_order(rows, db, platform):
+    """Best short from the creator posted least recently; never the same creator twice in a row
+    unless they're the only one with shorts waiting."""
+    if not rows:
+        return rows
+    last = db.last_posted_by_streamer(platform)
+    newest = max(last.items(), key=lambda kv: kv[1])[0] if last else None
+    by = {}
+    for r in rows:
+        by.setdefault(r["streamer"], []).append(r)
+    for lst in by.values():
+        lst.sort(key=lambda r: -(r["score"] or 0))
+    order = sorted(by, key=lambda name: (name == newest, last.get(name, 0)))
+    out = []
+    while any(by.values()):
+        for name in order:
+            if by[name]:
+                out.append(by[name].pop(0))
+    return out
+
+
+def upload_pending(cfg, db):
+    with control.upload_lock:
+        _upload_pending(cfg, db)
+
+
+def _upload_pending(cfg, db):
+    up = cfg["upload"]
+    need = control.require_approval(cfg, db)
+    if up["youtube"]["enabled"]:
+        from clipbot import upload_youtube
+        rows = pick_order(db.pending("youtube", need), db, "youtube")
+        room = up["youtube"]["max_per_day"] - db.uploads_last_day("youtube")
+        gap = float(up["youtube"].get("hours_between", 3)) * 3600
+        if gap > 0:
+            wait = db.last_upload_at("youtube") + gap - time.time()
+            if rows and wait > 0:
+                log(f"next YouTube upload in {wait / 3600:.1f}h (spacing them out)")
+                room = 0
+            room = min(room, 1)
+        if rows and room > 0:
+            activity("uploading to YouTube")
+            svc = upload_youtube.service(up["youtube"]["client_secrets"])
+            try:
+                already = upload_youtube.recent_uploads(svc)
+            except Exception as e:
+                log(f"couldn't check recent YouTube uploads ({e}); uploading anyway")
+                already = {}
+            known = {r2["youtube_id"] for r2 in db.recent_clips(500) if r2.get("youtube_id")}
+            for r in rows[:room]:
+                # same title, uploaded AFTER this short was made, and not one we already know about
+                # = a copy of THIS short that got posted before ClipBot could record it
+                match = [vid for vid, when in already.get(r["title"].strip(), [])
+                         if when >= r["created_at"] - 120 and vid not in known]
+                if match:
+                    db.uploaded(r["id"], "youtube", match[0])
+                    log(f"already on YouTube, not uploading again: {r['title']}")
+                    continue
+                try:
+                    vid = upload_youtube.upload(svc, r["path"], r["title"], r["description"],
+                                                [t for t in r["tags"].split(",") if t], up["youtube"]["privacy"])
+                    db.uploaded(r["id"], "youtube", vid)
+                    log(f"↑ YouTube: https://youtube.com/shorts/{vid}")
+                    notify.push(cfg, "Posted to YouTube", r["title"], f"https://youtube.com/shorts/{vid}")
+                except Exception as e:
+                    db.failed(r["id"], "youtube")
+                    log(f"YouTube upload failed: {e}")
+                    notify.push(cfg, "YouTube upload failed", f"{r['title']}\n{str(e)[:150]}", priority="high")
+                    if "quota" in str(e).lower():
+                        break
+    if up["tiktok"]["enabled"]:
+        from clipbot.upload_tiktok import TikTok
+        rows = pick_order(db.pending("tiktok", need), db, "tiktok")
+        room = up["tiktok"]["max_per_day"] - db.uploads_last_day("tiktok")
+        gap = float(up["tiktok"].get("hours_between", 3)) * 3600
+        if gap > 0:
+            if rows and db.last_upload_at("tiktok") + gap > time.time():
+                room = 0
+            room = min(room, 1)
+        if rows and room > 0:
+            activity("uploading to TikTok")
+            tt = TikTok(up["tiktok"]["client_key"], up["tiktok"]["client_secret"])
+            for r in rows[:room]:
+                try:
+                    pid = tt.upload(r["path"], r["title"] + " #fyp #streamer", up["tiktok"]["mode"])
+                    db.uploaded(r["id"], "tiktok", pid)
+                    log(f"↑ TikTok ({up['tiktok']['mode']}): {pid}")
+                    notify.push(cfg, "Sent to TikTok", r["title"] + (
+                        "\nOpen TikTok inbox to post it" if up["tiktok"]["mode"] == "draft" else ""))
+                except Exception as e:
+                    db.failed(r["id"], "tiktok")
+                    log(f"TikTok upload failed: {e}")
+                    notify.push(cfg, "TikTok upload failed", f"{r['title']}\n{str(e)[:150]}", priority="high")
+
+
+def stop_windows_pausing():
+    """Clicking in a Windows console window freezes the program ("Select" mode). Turn that off."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.GetStdHandle(-10)
+        mode = ctypes.c_uint32()
+        if k.GetConsoleMode(h, ctypes.byref(mode)):
+            k.SetConsoleMode(h, (mode.value & ~0x0040) | 0x0080)   # QuickEdit off
+    except Exception:
+        pass
+
+
+def keep_pc_awake():
+    """Tell Windows not to sleep while ClipBot runs (like a video player does). The screen can still turn off."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+    except Exception:
+        pass
+
+
+def main():
+    stop_windows_pausing()
+    keep_pc_awake()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default="config.yaml")
+    ap.add_argument("--once", action="store_true")
+    ap.add_argument("--no-upload", action="store_true")
+    ap.add_argument("--upload-only", action="store_true")
+    ap.add_argument("--stats", action="store_true", help="show what ClipBot remembers and disk use")
+    args = ap.parse_args()
+
+    for tool in ("ffmpeg", "ffprobe"):
+        if not shutil.which(tool):
+            raise SystemExit(f"{tool} not found - install FFmpeg and add it to PATH (see README).")
+
+    cfg = yaml.safe_load(open(args.config, encoding="utf-8"))
+    cfg.setdefault("streamers", [])
+    os.makedirs(cfg["work_dir"], exist_ok=True)
+    db = DB(os.path.join(cfg["work_dir"], "clipbot.db"))
+    if args.stats:
+        return show_stats(cfg, db)
+    sources.KICK_COOKIES_BROWSER = (cfg.get("kick") or {}).get("cookies_from_browser", "")
+    tw = cfg.get("twitch_api") or {}
+    twitch = sources.TwitchAPI(tw["client_id"], tw["client_secret"]) if tw.get("client_id") else None
+    control.state["log_file"] = os.path.join(cfg["work_dir"], "clipbot.log")
+    try:
+        import cv2
+        if cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml").empty():
+            raise RuntimeError("face model missing")
+    except Exception as e:
+        log(f"⚠ Webcam finder is broken ({e}). Shorts will use the blurred layout. "
+            "Close ClipBot and double-click fix_my_pc.bat to repair it.")
+    if not args.once:
+        dashboard.start(cfg, db.path)
+        phone_worker(cfg, db.path, uploads=not args.no_upload)
+        control.jobs_wake.set()                 # pick up anything already waiting
+
+    if not args.once:
+        maybe_update(cfg, db, force=True)
+
+    while True:
+        forced = control.state.pop("force", False)
+        control.state["next_run"] = None
+        if args.once:
+            try:
+                run_phone_jobs(cfg, db)
+            except Exception:
+                log("phone requests failed:\n" + traceback.format_exc())
+        paused = control.is_paused(db) and not forced
+        if not args.upload_only and not paused:
+            ready = [x for x in control.all_streamers(cfg, db)
+                     if x.get("approved") and x.get("enabled", True) and not x.get("local")]
+            if not ready:
+                log("⚠ No streamers to check. Add one in the Streamers tab (with a permission note), "
+                    "or fill in 'permission' in config.yaml.")
+            before = db.stats()["shorts made"]
+            order = control.all_streamers(cfg, db)
+            random.shuffle(order)                 # random starting streamer each check (and after updates)
+            log("check order: " + ", ".join(x["name"] for x in order
+                                            if x.get("approved") and x.get("enabled", True) and not x.get("local")))
+            for s in order:
+                if control.is_paused(db) and not forced:
+                    break
+                try:
+                    process_streamer(s, cfg, db, twitch)
+                except Exception:
+                    log(f"{s['name']} failed:\n" + traceback.format_exc())
+            if ready:
+                log(f"✔ check finished: {db.stats()['shorts made'] - before} new short(s)")
+        elif paused:
+            log("⏸ paused - tap Resume in the app to start checking again")
+        if not args.no_upload and not control.is_paused(db):
+            try:
+                upload_pending(cfg, db)
+            except Exception:
+                log("upload step failed:\n" + traceback.format_exc())
+        try:
+            housekeeping(cfg, db)
+        except Exception:
+            log("cleanup failed:\n" + traceback.format_exc())
+        if args.once:
+            break
+        # wait until the next check. The phone can wake us early:
+        #  "Check now" -> full check right away; a clip request or approval -> just that, then keep waiting
+        deadline = time.time() + cfg["loop_minutes"] * 60
+        control.state["next_run"] = deadline
+        log(f"next check in {cfg['loop_minutes']} min")
+        while time.time() < deadline:
+            activity("paused" if control.is_paused(db) else "idle")
+            control.wake.clear()
+            woke = control.wake.wait(max(1, min(deadline - time.time(), 600)))
+            if control.state.pop("update_now", False):
+                maybe_update(cfg, db, force=True)
+                continue
+            if not woke:
+                maybe_update(cfg, db)
+                continue
+            if control.state.get("force"):
+                break
+            try:
+                if not args.no_upload and not control.is_paused(db):
+                    upload_pending(cfg, db)
+            except Exception:
+                log("phone request failed:\n" + traceback.format_exc())
+
+if __name__ == "__main__":
+    main()

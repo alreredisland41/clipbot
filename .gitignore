@@ -1,0 +1,11 @@
+# your private stuff never goes in the repo
+config.yaml
+work/
+my_videos/
+backup_previous/
+VERSION
+client_secret.json
+youtube_token.json
+tiktok_token.json
+*.log
+__pycache__/

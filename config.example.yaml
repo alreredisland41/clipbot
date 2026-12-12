@@ -1,0 +1,136 @@
+# ClipBot settings. Edit this file, then run:  python main.py
+
+work_dir: ./work          # where downloads and finished shorts go
+loop_minutes: 60          # how long to wait between checks
+keep_raw_files: false     # delete downloaded footage after rendering
+
+auto_update:                 # ClipBot installs new versions from your GitHub repo by itself
+  enabled: true
+  repo: ""                   # e.g. alreredisland41/clipbot
+  branch: main
+  check_minutes: 30
+
+dashboard:                 # the phone control panel
+  enabled: true
+  port: 8765
+  open_browser: true       # open the control panel on this PC when ClipBot starts
+  password: ""             # leave empty and ClipBot makes one (shown when it starts)
+  public_url: ""           # your Tailscale address, e.g. http://my-pc:8765 (used in notification links)
+
+notify:                    # push notifications: install the free "ntfy" app and subscribe to this topic
+  ntfy_topic: ""           # make it long and random, e.g. clipbot-k3j9x2m7q
+
+storage:
+  delete_after_upload: false         # false = keep shorts 14 days (so you can post to TikTok by hand)
+  delete_unuploaded_after_days: 14   # shorts that never got uploaded are deleted after this
+  backups_to_keep: 7                 # daily copies of the memory file in work/backups
+
+dedup:
+  min_overlap: 0.3        # skip a moment if 30%+ of it was already used from the same video
+  text_similarity: 0.5    # skip if half of what's said matches an earlier short (catches the same stream on YouTube)
+
+# ---------------------------------------------------------------------------
+# STREAMERS: only add people who allow clipping. A streamer with an empty
+# "permission" note is skipped. Write down where they said it (Discord rule,
+# YouTube About page, clipping program, a DM...).
+# ---------------------------------------------------------------------------
+streamers:
+  - name: ExampleStreamer
+    permission: ""                          # e.g. "Clips allowed - Discord #rules, 2026-12-01"
+    twitch: examplestreamer                 # Twitch login name (or remove)
+    kick: ""                                # Kick username, e.g. adinross (or leave empty)
+    youtube: ""                             # e.g. https://www.youtube.com/@example/streams
+    credit: https://twitch.tv/examplestreamer
+    webcam: auto                            # auto | none | [x, y, w, h] as fractions of the frame
+    # Example for a cam in the bottom-left corner:  webcam: [0.0, 0.70, 0.22, 0.30]
+
+detection:
+  use_twitch_clips: true     # use viewers' most-viewed Twitch clips (needs twitch_api below)
+  twitch_clip_hours: 48
+  twitch_clip_min_views: 200
+  twitch_clips_per_check: 3
+  vods_per_check: 2          # streams/videos to scan per check, per site (newest first)
+  look_back: 15              # also work back through the last 15 streams/videos, a few each check
+  youtube_videos: true       # scan the streamer's regular YouTube uploads too, not just past streams
+  max_waiting: 25            # stop making new shorts while this many are waiting to upload
+  clips_per_vod: 4
+  clip_before: 15            # seconds before the peak (short build-up = stronger first second)
+  clip_after: 10             # seconds after the peak
+  finish_sentence: 6         # extend up to this many seconds so nobody gets cut off mid-sentence
+  min_gap: 120               # seconds between picked moments
+  chat_lag: 6                # chat reacts a few seconds late
+  use_chat: true             # use chat replay to find hype moments
+  chat_max_minutes: 10       # give up on chat after this long and use audio only
+  weight_audio: 1.0
+  weight_chat: 1.5
+  weight_jump: 1.0           # sudden volume jumps (jumpscares)
+  weight_scream: 0.8         # loud + high-pitched (screams)
+  weight_laugh: 1.0          # steady ha-ha-ha bursts (laughter)
+  min_moment_score: 5.0      # higher = only the most exciting moments (fewer, better shorts)
+  skip_boring: true          # drop clips where the screen is still and nobody's talking
+
+transcribe:
+  model: medium              # tiny | base | small | medium | large-v3 (bigger = slower, better captions)
+  device: cpu                # cpu (reliable) | auto (try NVIDIA GPU first) | cuda
+
+edit:
+  encoder: auto              # auto (uses your NVIDIA GPU if it can) | nvenc | x264
+  cam_focus: true            # zoom in on the webcam when it's mostly talking over still gameplay
+  cam_focus_motion: 2.5      # how still the gameplay must be (lower = stricter)
+  cam_focus_words_per_sec: 1.2  # how much talking counts as a conversation
+  max_seconds: 59
+  font: Arial Black
+  font_size: 88
+  rotate_styles: true        # vary caption looks so shorts don't look mass-produced
+  words_per_caption: 3
+  highlight_color: "&H00FFFF&"   # ASS colour BGR -> yellow
+
+voiceover:                   # spoken AI intro. OFF: YouTube counts narration of the screen as unoriginal
+  enabled: false
+  voice: en-US-AndrewNeural  # run "edge-tts --list-voices" to see options
+  duck_volume: 0.25          # stream volume while the voiceover talks
+
+llm:                         # writes titles + the spoken hook
+  provider: anthropic        # anthropic | none   (needs ANTHROPIC_API_KEY env var)
+  model: claude-haiku-5-5
+  title_examples:            # the style you like - Claude copies the vibe (titles come out as "streamer: phrase")
+    - chillin gone wrong
+    - he was not ready for this
+    - chat could not believe it
+    - this went downhill fast
+  fallback_titles:           # used when there's no API key: picked at random
+    - chillin gone wrong
+    - this went downhill fast
+    - he was not ready for this
+    - chat could not believe it
+    - worst timing ever
+    - nobody saw this coming
+
+my_videos:                   # your own videos (upload in the app's Clip tab, or drop files in this folder)
+  folder: my_videos
+  name: ""                   # name used in titles, e.g. your channel name ("" = "my clips")
+  shorts_per_video: 4        # how many shorts to find in a long video
+
+kick:                        # for streamers on Kick
+  cookies_from_browser: ""   # "" = off. Set to firefox (best on Windows), edge or chrome to use your own
+                             # logged-in browser if Kick blocks ClipBot. Log in to kick.com in that browser first.
+
+twitch_api:                  # free: https://dev.twitch.tv/console/apps
+  client_id: ""
+  client_secret: ""
+
+upload:
+  require_approval: false  # true = nothing posts until you approve it on your phone (you can flip this in the app)
+  youtube:
+    enabled: true
+    privacy: public          # public | unlisted | private
+    max_per_day: 4           # quality over quantity - each short gets its own test audience
+    hours_between: 5         # space uploads out
+    client_secrets: client_secret.json
+  tiktok:
+    enabled: false
+    mode: draft              # draft = lands in your TikTok inbox to post | direct = posts it
+    max_per_day: 4
+    hours_between: 5
+    client_key: ""
+    client_secret: ""

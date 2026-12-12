@@ -1,0 +1,11 @@
+yt-dlp
+numpy
+opencv-python>=4.8,<5   # OpenCV 5 removed the face finder ClipBot uses
+faster-whisper
+edge-tts
+pyyaml
+requests
+chat-downloader
+anthropic
+google-api-python-client
+google-auth-oauthlib
