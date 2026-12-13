@@ -406,6 +406,8 @@ class Handler(BaseHTTPRequestHandler):
                 if len(box) != 4 or not all(0 <= v <= 1 for v in box) or box[2] < 0.03 or box[3] < 0.03:
                     raise ValueError("drag a box around the camera first")
                 cams[name] = [round(v, 4) for v in box]
+                if data.get("lock"):
+                    cams[name] = {"box": cams[name], "lock": True}
                 folder = os.path.join(self.cfg["work_dir"], "frames")
                 base = re.sub(r"[^A-Za-z0-9_-]", "_", name)
                 try:

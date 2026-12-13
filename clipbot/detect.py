@@ -104,7 +104,8 @@ def chat_activity(url, length, lag, max_minutes=10):
     th.join(max_minutes * 60)
     if not state["done"]:
         state["stop"] = True
-        print(f"    chat replay took over {max_minutes} min - using audio only")
+        CHAT_BROKEN["flag"] = True
+        print(f"    chat replay took over {max_minutes} min - using audio only (skipping chat for the rest of this run)")
         return None
     if state["error"] is not None:
         CHAT_BROKEN["flag"] = True
@@ -140,11 +141,13 @@ def find_moments(loud, chat, d, feats=None):
     if feats is not None:
         louder = ((loud - _smooth(loud, 300)) > 0).astype(np.float32)   # only when it's actually loud-ish
         j = feats["jump"][:n]
-        parts["jumpscare"] = d.get("weight_jump", 1.0) * _z(_smooth(j, 2)) * louder
+        # a real jumpscare = calm then suddenly MUCH louder (>= jump_db), not just a loud game sound
+        big = (j >= float(d.get("jump_db", 18))).astype(np.float32)
+        parts["jumpscare"] = d.get("weight_jump", 0.8) * np.clip(_z(_smooth(j, 2)), 0, 6) * louder * big
         sc = feats["scream"][:n]
-        parts["scream"] = d.get("weight_scream", 0.8) * np.clip(_z(_smooth(sc, 2)), 0, None) * louder
+        parts["scream"] = d.get("weight_scream", 0.8) * np.clip(_z(_smooth(sc, 2)), 0, 6) * louder
         la = feats["laugh"][:n]
-        parts["laughing"] = d.get("weight_laugh", 1.0) * np.clip(_z(_smooth(la, 3)), 0, None)
+        parts["laughing"] = d.get("weight_laugh", 1.0) * np.clip(_z(_smooth(la, 3)), 0, 6)
     if chat is not None:
         c = _smooth(chat[:n], 8)
         parts["chat"] = d["weight_chat"] * _z(c - _smooth(c, 300))
@@ -161,7 +164,8 @@ def find_moments(loud, chat, d, feats=None):
     for i in np.argsort(score)[::-1]:
         if len(picks) >= d["clips_per_vod"] or score[i] < floor:
             break
-        if i < before or i > n - max(after, 15):          # the very end of a file often has fake jumps
+        if i < max(before, int(d.get("skip_start_minutes", 0) * 60)) or i > n - max(after, 15):
+            # stream intros ("starting soon" music then the mic coming on) and the very end are fake hype
             continue
         if all(abs(i - p) >= gap for p in picks):
             picks.append(int(i))
@@ -169,7 +173,7 @@ def find_moments(loud, chat, d, feats=None):
     for p in sorted(picks):
         lo, hi = max(0, p - 2), min(n, p + 3)          # what stood out around the peak
         peak = {k: float(np.max(v[lo:hi])) for k, v in parts.items()}
-        special = {k: v for k, v in peak.items() if k in ("jumpscare", "scream", "laughing") and v >= 2.0}
+        special = {k: v for k, v in peak.items() if k in ("jumpscare", "scream", "laughing") and v >= 3.0}
         kind = max(special, key=special.get) if special else max(peak, key=peak.get)
         out.append((p - before, p + after, float(score[p]), kind))
     return out

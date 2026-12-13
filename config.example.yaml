@@ -63,7 +63,9 @@ detection:
   chat_max_minutes: 10       # give up on chat after this long and use audio only
   weight_audio: 1.0
   weight_chat: 1.5
-  weight_jump: 1.0           # sudden volume jumps (jumpscares)
+  weight_jump: 0.8           # sudden volume jumps (jumpscares)
+  jump_db: 18                # how big a sudden jump must be to count as a jumpscare
+  skip_start_minutes: 8      # ignore stream intros ("starting soon" screens)
   weight_scream: 0.8         # loud + high-pitched (screams)
   weight_laugh: 1.0          # steady ha-ha-ha bursts (laughter)
   min_moment_score: 5.0      # higher = only the most exciting moments (fewer, better shorts)

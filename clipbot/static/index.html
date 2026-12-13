@@ -148,7 +148,8 @@ a.link{color:#c4b5fd}
       <div id="camBox" style="position:absolute;border:3px solid #22c55e;background:rgba(34,197,94,.18);display:none;pointer-events:none"></div>
       <div id="camMsg" class="dim" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:10px">Grabbing a frame from their latest stream (about 15 seconds)…</div>
     </div>
-    <div class="row" style="margin-top:12px"><button class="good" onclick="saveCam()">Save box</button><button onclick="closeCam()">Cancel</button></div>
+    <div class="row" style="margin-top:12px"><button class="good" onclick="saveCam()">Save box</button><button onclick="saveCam(true)">🔒 Lock spot</button><button onclick="closeCam()">Cancel</button></div>
+    <div class="dim" style="font-size:12px;margin-top:6px">Save box = ClipBot learns the camera and finds it (follows it if it moves). Lock spot = always use exactly this box, no checking - best for a VTuber/overlay that never moves.</div>
     <div class="row" style="margin-top:8px"><button onclick="setCamMode('none')">No camera</button><button onclick="setCamMode('auto')">Auto-find</button><button onclick="loadCamImg(true)">New picture</button></div>
   </div>
 </div>
@@ -249,7 +250,7 @@ async function loadStreamers() {
     <div style="flex:1;min-width:0"><b>${esc(s.name)}</b>
       <div class="dim" style="overflow:hidden;text-overflow:ellipsis">${esc([s.twitch && "twitch/" + s.twitch, s.kick && "kick/" + s.kick, s.youtube && "YouTube"].filter(Boolean).join(" · "))}</div>
       ${s.local ? `<span class="badge g">Your own videos</span>` : s.approved ? `<span class="badge g">Allowed: ${esc(s.permission)}</span>` : `<span class="badge r">No permission note · skipped</span>`}
-      <span class="badge p" style="cursor:pointer" data-name="${esc(s.name)}" data-cam="${esc(JSON.stringify(s.webcam ?? "auto"))}" onclick="openCam(this.dataset.name, this.dataset.cam)">📷 Camera: ${Array.isArray(s.webcam) ? "set ✓" : s.webcam === "none" ? "none" : "tap to set"}</span>
+      <span class="badge p" style="cursor:pointer" data-name="${esc(s.name)}" data-cam="${esc(JSON.stringify(s.webcam ?? "auto"))}" onclick="openCam(this.dataset.name, this.dataset.cam)">📷 Camera: ${s.webcam && s.webcam.lock ? "locked 🔒" : Array.isArray(s.webcam) ? "set ✓" : s.webcam === "none" ? "none" : "tap to set"}</span>
       ${s.source === "phone" ? `<a class="dim" style="font-size:13px;margin-left:4px" href="#" onclick="event.preventDefault();if(confirm('Remove ${esc(s.name)}?'))act('/api/streamers/${encodeURIComponent(s.name)}/delete',{},'Removed')">remove</a>` : ""}
     </div>
     <label class="switch"><input type="checkbox" ${s.enabled ? "checked" : ""} onchange="act('/api/streamers/${encodeURIComponent(s.name)}/toggle',{enabled:this.checked},this.checked?'On':'Off')"><i></i></label>
@@ -314,7 +315,7 @@ function openCam(name, current, isNew) {
   camName = name; camSel = null;
   $("camTitle").textContent = (isNew ? "Step 2: " : "Camera spot: ") + name;
   $("camModal").style.display = "block";
-  try { const c = JSON.parse(current); if (Array.isArray(c)) camSel = c; } catch (e) {}
+  try { const c = JSON.parse(current); if (Array.isArray(c)) camSel = c; else if (c && c.box) camSel = c.box; } catch (e) {}
   loadCamImg(false);
 }
 function closeCam() { $("camModal").style.display = "none"; }
@@ -340,9 +341,9 @@ function drawCam() {
   const end = () => { start = null; };
   wrap.addEventListener("pointerup", end); wrap.addEventListener("pointercancel", end);
 })();
-async function saveCam() {
+async function saveCam(lock) {
   if (!camSel || camSel[2] < 0.03 || camSel[3] < 0.03) { toast("Drag a box around the camera first"); return; }
-  try { await api(`/api/streamers/${encodeURIComponent(camName)}/webcam`, {box: camSel}); toast("Camera spot saved"); closeCam(); loadStreamers(); }
+  try { await api(`/api/streamers/${encodeURIComponent(camName)}/webcam`, {box: camSel, lock: !!lock}); toast(lock ? "Spot locked" : "Camera spot saved"); closeCam(); loadStreamers(); }
   catch (e) { toast(e.message); }
 }
 async function setCamMode(mode) {

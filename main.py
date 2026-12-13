@@ -131,7 +131,13 @@ def make_short(s, cfg, db, source_id, url, start=None, end=None, video=None, sco
             hook_audio, hook_len = voice.speak(hook_text, vo["voice"], os.path.join(d, "hook.mp3"))
 
     size, _ = edit.probe(raw)
-    cam = edit.resolve_webcam(s.get("webcam", "auto"), raw, size)
+    setting = s.get("webcam", "auto")
+    locked = isinstance(setting, dict) and setting.get("lock")
+    if locked:                                   # you locked the spot: always use it, no checks
+        cam = edit.resolve_webcam(setting.get("box"), raw, size)
+        log("  camera: locked spot")
+    else:
+        cam = edit.resolve_webcam(setting, raw, size)
     if s.get("webcam", "auto") == "auto":
         frames = os.path.join(cfg["work_dir"], "frames")
         os.makedirs(frames, exist_ok=True)
@@ -348,7 +354,8 @@ def process_streamer(s, cfg, db, twitch):
                     log("  reading chat replay (max %d min)" % det.get("chat_max_minutes", 10))
                     chat = detect.chat_activity(v["url"], len(loud), det["chat_lag"],
                                                 det.get("chat_max_minutes", 10))
-                moments = detect.find_moments(loud, chat, det, feats)
+                moments = detect.find_moments(loud, chat, dict(det, skip_start_minutes=det.get("skip_start_minutes", 8)),
+                                              feats)
                 log(f"  found {len(moments)} moments (chat {'used' if chat is not None else 'not available'})")
                 if moments:
                     log("  moments: " + ", ".join(f"{k} @{(a + det['clip_before']) // 60}m" for a, b, sc, k in moments))
@@ -383,7 +390,7 @@ def process_local(s, cfg, db, path, count=0, start=None, end=None):
     loud = feats["loud"]
     n = count or int((cfg.get("my_videos") or {}).get("shorts_per_video", 4))
     gap = max(30.0, min(float(det["min_gap"]), length / (n * 2)))   # shorter videos: moments can be closer
-    moments = detect.find_moments(loud, None, dict(det, clips_per_vod=n, min_gap=gap), feats)
+    moments = detect.find_moments(loud, None, dict(det, clips_per_vod=n, min_gap=gap, skip_start_minutes=0), feats)
     if not moments:                                          # nothing stood out: take the loudest bit
         mid = float(loud.argmax()) if len(loud) else length / 2
         moments = [(max(0, mid - 15), min(length, mid + 12), 1.0, "hype")]

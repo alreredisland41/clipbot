@@ -28,6 +28,14 @@ MORE_FALLBACKS = [
     "instant regret", "this is why we watch", "he did not see that coming", "peak stream moment",
     "this one hurt", "absolute chaos", "he cannot catch a break", "certified classic",
     "he thought he had it", "the timing on this", "this is too funny", "chat lost it",
+    "he did not think this through", "the confidence was unmatched", "this went sideways fast",
+    "nobody was ready for this", "he will never live this down", "the way this ended", "pure panic",
+    "he had one job", "this is peak content", "it all fell apart", "you could not script this",
+    "the reaction was everything", "things got real quick", "plot twist", "he spoke too soon",
+    "chat saw it coming", "rock bottom", "he was so confident", "the comeback nobody expected",
+    "worst decision of the stream", "he really tried", "it was going so well", "not like this",
+    "this escalated out of nowhere", "he was not prepared", "the most chaotic moment",
+    "the audacity", "this is why he streams", "the silence after this", "that did not go as planned",
 ]
 
 
@@ -93,10 +101,7 @@ def keywords(transcript, streamer=""):
             and not w.endswith(("ing", "ly", "ed"))]
     counts = collections.Counter(good)
     repeated = [w for w, c in sorted(counts.items(), key=lambda kv: (-kv[1], -len(kv[0]))) if c >= 2]
-    if repeated:
-        return repeated[:2]
-    long_once = sorted({w for w in good if len(w) >= 5}, key=len, reverse=True)
-    return long_once[:1]
+    return repeated[:2]          # a word said only once is usually not what the clip is about
 
 
 def unique_offline_phrase(streamer, transcript, kind, avoid):
