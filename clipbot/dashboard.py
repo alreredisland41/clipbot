@@ -129,8 +129,8 @@ class Handler(BaseHTTPRequestHandler):
                         break
                     self.wfile.write(chunk)
                     left -= len(chunk)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except (ConnectionError, OSError):
+            pass  # phone stopped watching early - normal
 
     # ---------- GET ----------
     def do_GET(self):
@@ -454,7 +454,13 @@ def start(cfg, db_path):
     Handler.cfg, Handler.db_path, Handler.password = cfg, db_path, password
     Handler.cookie_value = hashlib.sha256((salt + password).encode()).hexdigest()
     port = int(dc.get("port", 8765))
-    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    class QuietServer(ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            import sys
+            if isinstance(sys.exc_info()[1], (ConnectionError, OSError)):
+                return  # phone closed a video or lost signal - not a real problem
+            super().handle_error(request, client_address)
+    server = QuietServer(("0.0.0.0", port), Handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     control.log(f"🖥  Control panel on this PC: http://localhost:{port}   password: {password}")

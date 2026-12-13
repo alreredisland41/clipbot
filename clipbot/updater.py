@@ -52,7 +52,12 @@ def latest(repo, branch="main"):
     try:
         feed = requests.get(f"https://github.com/{repo}/commits/{branch}.atom", timeout=20,
                             headers={"User-Agent": "ClipBot"}).text
-        entry = feed.split("<entry>", 1)[1] if "<entry>" in feed else ""
+        # find the entry for this exact version (the feed can lag a few minutes behind)
+        entry = ""
+        for e in feed.split("<entry>")[1:]:
+            if sha in e:
+                entry = e
+                break
         t = re.search(r"<title>\s*(.*?)\s*</title>", entry, re.S)
         d = re.search(r"<updated>(.*?)</updated>", entry)
         if t:
