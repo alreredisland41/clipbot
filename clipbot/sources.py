@@ -169,6 +169,21 @@ def video_key_for(url):
     return None
 
 
+def url_from_video_key(video):
+    """Rebuild a downloadable link from the key stored on a clip (twitch:/kick:/yt:).
+    Returns None for keys we can't turn back into a link (e.g. your own uploaded files)."""
+    if not video or ":" not in str(video):
+        return None
+    kind, _, vid = str(video).partition(":")
+    if kind == "twitch":
+        return f"https://www.twitch.tv/videos/{vid}"
+    if kind == "kick":
+        return f"https://kick.com/video/{vid}"
+    if kind == "yt":
+        return f"https://www.youtube.com/watch?v={vid}"
+    return None
+
+
 def youtube_feeds(url, include_videos=False):
     """A YouTube channel link -> its past-streams page (and regular videos page if wanted)."""
     import re

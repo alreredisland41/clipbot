@@ -227,6 +227,8 @@ async function loadShorts() {
       <div>${b.join("")}</div>
       ${c.has_file ? `<div class="row" style="margin-top:10px"><div id="v${c.id}" style="flex:1"><button style="width:100%" onclick="preview(${c.id})">▶ Watch</button></div>
         <a class="btn" style="flex:none;padding:13px 16px" href="/video/${c.id}?download=1" download>⬇ Save</a></div>` : ""}
+      ${c.has_file ? `<div class="row" style="margin-top:8px"><button style="flex:1" onclick="context(${c.id},'before',this)">⏪ Clip before</button><button style="flex:1" onclick="context(${c.id},'after',this)">Clip after ⏩</button></div>
+        <div class="dim" style="font-size:12px;margin-top:4px">Missing the setup or the aftermath? Grab the moment just before or after this one.</div>` : ""}
       ${pending ? `<div class="title-edit" style="margin-top:10px"><input id="k${c.id}" maxlength="70" placeholder="Add your take (shows on screen 3s)"><button style="flex:none" onclick="addTake(${c.id}, this)">Add</button></div>
         <div class="dim" style="font-size:12px;margin-top:4px">A line of your own (context, opinion, joke) makes the short count as original. Add it before approving.</div>` : ""}
       ${pending && c.approval !== "approved" ? `<div class="row" style="margin-top:10px"><button class="bad" onclick="act('/api/shorts/${c.id}/reject',{},'Rejected - won\\'t be posted')">Reject</button><button class="good" onclick="act('/api/shorts/${c.id}/approve',{},'Approved')">Approve</button></div>` : ""}
@@ -240,6 +242,12 @@ async function addTake(id, btn) {
   btn.disabled = true; btn.textContent = "Adding…";
   try { await api(`/api/shorts/${id}/card`, {text: t}); toast("Added - tap Watch to check it"); loadShorts(); }
   catch (e) { toast(e.message); btn.disabled = false; btn.textContent = "Add"; }
+}
+async function context(id, side, btn) {
+  btn.disabled = true; const was = btn.textContent; btn.textContent = "Queuing…";
+  try { await api(`/api/shorts/${id}/context`, {side}); toast(`Making the clip ${side} this one - watch the Clip tab`); }
+  catch (e) { toast(e.message); }
+  btn.disabled = false; btn.textContent = was;
 }
 function saveTitle(id) { act(`/api/shorts/${id}/title`, {title: $("t" + id).value}, "Title saved"); }
 

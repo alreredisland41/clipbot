@@ -348,6 +348,34 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("already started - restart ClipBot to stop it, or reject the short after")
             control.log(f"📱 clip request #{m.group(1)} cancelled")
             return
+        m = re.fullmatch(r"/api/shorts/(\d+)/context", path)
+        if m:
+            from clipbot import sources
+            c = db.get_clip(int(m.group(1)))
+            side = data.get("side")
+            if side not in ("before", "after"):
+                raise ValueError("pick before or after")
+            if not c:
+                raise ValueError("that short is gone")
+            if c["start"] is None or c["end"] is None:
+                raise ValueError("can't grab context for this one - the original timing wasn't saved")
+            url = sources.url_from_video_key(c["video"])
+            if not url:
+                raise ValueError("context clips only work for Twitch, Kick and YouTube shorts, not your own uploads")
+            length = max(15.0, min(60.0, c["end"] - c["start"]))   # match the picked clip, within reason
+            if side == "before":
+                new_start = c["start"] - length
+                new_end = c["start"] + 2                            # 2s overlap so a word isn't cut mid-sentence
+            else:
+                new_start = c["end"] - 2
+                new_end = c["end"] + length
+            new_start = max(0.0, new_start)
+            if new_end - new_start < 5:
+                raise ValueError("that moment is right at the start of the stream - no room before it")
+            jid = db.add_job(url, c["streamer"], new_start, new_end)
+            control.log(f"📱 context clip ({side} short #{c['id']}) queued: #{jid} [{new_start:.0f}s-{new_end:.0f}s]")
+            control.jobs_wake.set()
+            return {"ok": True, "job": jid}
         m = re.fullmatch(r"/api/shorts/(\d+)/card", path)
         if m:
             c = db.get_clip(int(m.group(1)))
