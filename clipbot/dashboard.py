@@ -340,6 +340,21 @@ class Handler(BaseHTTPRequestHandler):
             control.log(f"📱 clip request #{jid} queued: {url}")
             control.jobs_wake.set()
             return {"ok": True, "job": jid}
+        if path == "/api/combine":
+            ids = data.get("ids") or []
+            if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
+                raise ValueError("pick some shorts to combine")
+            good = [i for i in ids if (c := db.get_clip(i)) and not c["file_deleted"]
+                    and c["path"] and os.path.exists(c["path"])]
+            if len(good) < 2:
+                raise ValueError("pick at least 2 shorts that still have their video")
+            if len(good) > 20:
+                raise ValueError("that's a lot - keep it to 20 clips at a time")
+            title = (data.get("title") or "").strip()[:95]
+            jid = db.add_job("combine:" + ",".join(str(i) for i in good), title or "Compilation")
+            control.log(f"📱 combine request #{jid} queued: {len(good)} shorts")
+            control.jobs_wake.set()
+            return {"ok": True, "job": jid, "count": len(good)}
         m = re.fullmatch(r"/api/jobs/(\d+)/cancel", path)
         if m:
             cur = db.c.execute("UPDATE jobs SET status='cancelled' WHERE id=? AND status='queued'", (int(m.group(1)),))

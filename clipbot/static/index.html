@@ -115,6 +115,17 @@ a.link{color:#c4b5fd}
     <div id="jobs"></div>
   </section>
 
+  <section id="combine">
+    <div class="card">
+      <b>Combine shorts into one video</b>
+      <div class="dim" style="margin:8px 0">Tap the shorts you want in the order you want them. ClipBot joins them into one video and cuts the dead air across the joins. Great for a "best of" compilation.</div>
+      <label>Title (optional)</label>
+      <input id="combineTitle" placeholder="e.g. casoh funniest moments">
+      <button class="primary" id="combineBtn" style="width:100%;margin-top:10px" onclick="runCombine()">Combine (tap clips below first)</button>
+    </div>
+    <div id="combineList"><div class="empty">Loading…</div></div>
+  </section>
+
   <section id="streamers">
     <div id="streamerList"></div>
     <div class="card">
@@ -136,6 +147,7 @@ a.link{color:#c4b5fd}
   <a href="#home" class="on" data-t="home"><span class="i">⌂</span>Home</a>
   <a href="#shorts" data-t="shorts"><span class="i">▶</span>Shorts</a>
   <a href="#clip" data-t="clip"><span class="i">✂</span>Clip</a>
+  <a href="#combine" data-t="combine"><span class="i">⧉</span>Combine</a>
   <a href="#streamers" data-t="streamers"><span class="i">☺</span>Streamers</a>
   <a href="#logs" data-t="logs"><span class="i">≡</span>Log</a>
 </nav>
@@ -250,6 +262,41 @@ async function context(id, side, btn) {
   btn.disabled = false; btn.textContent = was;
 }
 function saveTitle(id) { act(`/api/shorts/${id}/title`, {title: $("t" + id).value}, "Title saved"); }
+
+let combineSel = [];
+async function loadCombine() {
+  const list = (await api("/api/shorts")).filter(c => c.has_file);
+  combineSel = combineSel.filter(id => list.some(c => c.id === id));
+  updateCombineBtn();
+  if (!list.length) { $("combineList").innerHTML = `<div class="empty">No shorts with video yet.</div>`; return; }
+  $("combineList").innerHTML = list.map(c => {
+    const pos = combineSel.indexOf(c.id);
+    const on = pos >= 0;
+    return `<div class="card row" onclick="pickCombine(${c.id})" style="cursor:pointer;${on ? "border-color:var(--accent)" : ""}">
+      <div style="flex:none;width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:2px solid ${on ? "var(--accent)" : "var(--line)"};color:${on ? "var(--accent)" : "var(--dim)"};font-weight:700">${on ? pos + 1 : ""}</div>
+      <div style="flex:1;min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.title)}</b><div class="dim">${esc(c.streamer)} · ${ago(c.created_at)}</div></div>
+    </div>`;
+  }).join("");
+}
+function pickCombine(id) {
+  const i = combineSel.indexOf(id);
+  if (i >= 0) combineSel.splice(i, 1); else combineSel.push(id);
+  loadCombine();
+}
+function updateCombineBtn() {
+  const b = $("combineBtn");
+  b.textContent = combineSel.length < 2 ? "Combine (tap clips below first)" : `Combine ${combineSel.length} clips`;
+  b.disabled = combineSel.length < 2;
+}
+async function runCombine() {
+  if (combineSel.length < 2) return;
+  const b = $("combineBtn"); b.disabled = true; b.textContent = "Queuing…";
+  try {
+    await api("/api/combine", {ids: combineSel, title: $("combineTitle").value});
+    toast("Combining on your PC - it'll show up in Shorts");
+    combineSel = []; $("combineTitle").value = ""; loadCombine();
+  } catch (e) { toast(e.message); updateCombineBtn(); }
+}
 
 async function loadStreamers() {
   streamers = await api("/api/streamers");
@@ -369,6 +416,7 @@ async function refresh() {
     await loadStatus();
     if (tab === "shorts") await loadShorts();
     if (tab === "clip") { await loadStreamers(); await loadJobs(); }
+    if (tab === "combine") await loadCombine();
     if (tab === "streamers") await loadStreamers();
     if (tab === "logs") { const l = await api("/api/logs"); $("logText").textContent = l.lines.slice().reverse().join("\n") || "Empty"; }
   } catch (e) { if (e.message !== "login") { $("state").textContent = "Can't reach your PC"; $("dot").className = "dot"; $("activity").textContent = "Is ClipBot running and your PC awake?"; } }

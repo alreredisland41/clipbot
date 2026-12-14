@@ -422,12 +422,85 @@ def queue_dropped_videos(cfg, db):
         log(f"📁 new video in my_videos: {f} - queued")
 
 
+def make_compilation(cfg, db, clip_ids, title=""):
+    """Join several finished shorts into one video, in the given order, then cut any
+    dead air across the joins. Saves it as a new short you can watch, save or post."""
+    import subprocess
+    parts = []
+    streamers = []
+    for cid in clip_ids:
+        c = db.get_clip(cid)
+        if c and not c["file_deleted"] and c["path"] and os.path.exists(c["path"]):
+            parts.append(c["path"])
+            if c["streamer"] and c["streamer"] not in streamers:
+                streamers.append(c["streamer"])
+    if len(parts) < 2:
+        raise ValueError("pick at least 2 shorts that still have their video")
+
+    d = os.path.join(cfg["work_dir"], "compilations", str(int(time.time())))
+    os.makedirs(d, exist_ok=True)
+    joined = os.path.join(d, "joined.mp4")
+    activity("joining your clips")
+    log(f"🎬 combining {len(parts)} shorts into one video")
+
+    # concat with re-encode (the filter handles clips that differ slightly) and a scale guard
+    # so every part is the same size before they're stitched together.
+    inp = []
+    for p in parts:
+        inp += ["-i", p]
+    n = len(parts)
+    streams = "".join(f"[v{i}][{i}:a]" for i in range(n))
+    pre = "".join(f"[{i}:v]scale=1080:1920:force_original_aspect_ratio=decrease,"
+                  f"pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1[v{i}];" for i in range(n))
+    subprocess.run(["ffmpeg", "-y", "-v", "error", *inp,
+                    "-filter_complex", f"{pre}{streams}concat=n={n}:v=1:a=1[v][a]",
+                    "-map", "[v]", "-map", "[a]",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", joined], check=True)
+
+    # cut dead air across the whole thing (re-transcribe just to find the talking)
+    final = joined
+    try:
+        activity("trimming dead air")
+        tc = cfg["transcribe"]
+        words, _ = transcribe(joined, tc["model"], tc["device"])
+        dur = voice.duration(joined)
+        keep = edit.dead_air_plan(joined, words, 0.0, dur, cfg["edit"])
+        removed = dur - sum(b - a for a, b in keep)
+        if removed >= 1.5:
+            final = os.path.join(d, "compilation.mp4")
+            edit.apply_cuts(joined, final, keep)
+            log(f"  trimmed {removed:.0f}s of dead air from the compilation")
+    except Exception as e:
+        log(f"  (kept the join as-is, dead-air trim skipped: {e})")
+
+    who = ", ".join(streamers[:4]) or "various"
+    name = (title or "").strip()[:95] or f"best of {who}"
+    credit = "  ".join(f"support {s} on their stream!" for s in streamers[:4])
+    desc = f"{name}\n\nA compilation of clips from {who}. {credit}"
+    db.add_clip("Compilation", f"combine:{int(time.time())}", final, name, desc, [],
+                "", None, None, None, score=900)
+    log(f"  ✔ compilation ready: {name}")
+    return "done"
+
+
 def run_phone_jobs(cfg, db):
     """Clips you sent from your phone. These run even while ClipBot is paused."""
     while True:
         job = db.next_job()
         if not job:
             return
+        if str(job["url"]).startswith("combine:"):            # join several shorts into one
+            db.set_job(job["id"], "working")
+            try:
+                ids = [int(x) for x in job["url"][len("combine:"):].split(",") if x]
+                result = make_compilation(cfg, db, ids, job["streamer"] or "")
+                db.set_job(job["id"], result)
+            except Exception as e:
+                log(f"  combine failed: {e}")
+                db.set_job(job["id"], "failed", str(e)[:200])
+                notify.push(cfg, "Combine failed", str(e)[:200])
+            continue
         names = {x["name"]: x for x in control.all_streamers(cfg, db)}
         s = names.get(job["streamer"])
         if not s or not s["approved"]:
