@@ -331,8 +331,10 @@ async function context(id, side, btn) {
 }
 function saveTitle(id) { act(`/api/shorts/${id}/title`, {title: $("t" + id).value}, "Title saved"); }
 
+const campaignSubmit = {};
 async function loadCampaigns() {
   const list = await api("/api/campaigns");
+  list.forEach(c => campaignSubmit[c.id] = c.data.submit_url || "https://contentrewards.com");
   const wrap = $("campaignList");
   if (!list.length) { wrap.innerHTML = `<div class="empty">No campaigns yet.</div>`; return; }
   const parts = [];
@@ -379,6 +381,8 @@ async function loadCampaignClips(cid) {
       </div>
       <label style="margin-top:8px">Published URL (paste after you post it)</label>
       <input id="pub${c.id}" value="${esc(c.published_url||"")}" placeholder="https://tiktok.com/...">
+      ${c.published_url && !c.submitted ? `<button class="primary" style="width:100%;margin-top:8px" onclick="submitAssist(${c.id},${cid})">📋 Copy link & open Submit page</button>
+        <div class="dim" style="font-size:12px;margin-top:4px;text-align:center">${submitWindow(c.posted_at)}</div>` : ""}
       <div class="row">
         <div style="flex:1"><label>Views</label><input id="views${c.id}" type="number" value="${c.views||0}"></div>
         <div style="flex:1"><label>% US/UK/CA/AU</label><input id="aud${c.id}" type="number" value="${c.audience_pct??""}" placeholder="from analytics"></div>
@@ -389,6 +393,18 @@ async function loadCampaignClips(cid) {
       </div>
     </div>`;
   }).join("");
+}
+function submitWindow(postedAt) {
+  if (!postedAt) return "Submit within 30 min of posting (Content Rewards rule)";
+  const left = Math.round(30 - (Date.now() / 1000 - postedAt) / 60);
+  if (left > 0) return `⏱ about ${left} min left in the 30-min submit window`;
+  return "⚠ 30-min submit window has passed — submit anyway, it may still count";
+}
+async function submitAssist(cid, campaignId) {
+  const url = ($("pub" + cid) || {}).value || "";
+  try { await navigator.clipboard.writeText(url); } catch (e) {}
+  window.open(campaignSubmit[campaignId] || "https://contentrewards.com", "_blank");
+  toast("Link copied — paste it on the Submit page, then tick Submitted here");
 }
 async function saveSource(cid) {
   const v = $("src" + cid).value.trim();

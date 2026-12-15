@@ -249,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
         out = []
         for x in db.campaign_clips(cid):
             out.append({k: x[k] for k in ("id", "title", "created_at", "approval", "published_url",
-                                          "views", "submitted", "audience_pct", "warn")}
+                                          "views", "submitted", "audience_pct", "warn", "posted_at")}
                        | {"has_file": not x["file_deleted"] and os.path.exists(x["path"] or ""),
                           "earnings": round(campaigns.earnings(x["views"], c["data"]), 2),
                           "length": round((x["end"] or 0) - (x["start"] or 0), 1)})
@@ -448,7 +448,11 @@ class Handler(BaseHTTPRequestHandler):
             cid = int(m.group(1))
             fields = {}
             if "published_url" in data:
-                fields["published_url"] = (data["published_url"] or "").strip()[:500]
+                url = (data["published_url"] or "").strip()[:500]
+                fields["published_url"] = url
+                prev = db.get_clip(cid)
+                if url and prev and not prev.get("published_url") and not prev.get("posted_at"):
+                    fields["posted_at"] = time.time()      # start the 30-min submit window
             if "views" in data and data["views"] not in ("", None):
                 fields["views"] = max(0, int(data["views"]))
             if "audience_pct" in data and data["audience_pct"] not in ("", None):

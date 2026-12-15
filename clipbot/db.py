@@ -50,6 +50,7 @@ MIGRATIONS = [
     ("clips", "submitted", "INTEGER DEFAULT 0"),     # you marked it submitted to the campaign
     ("clips", "audience_pct", "REAL"),               # % of audience from US/UK/CA/AU (from your analytics)
     ("clips", "warn", "TEXT DEFAULT ''"),            # compliance flag to eyeball before posting
+    ("clips", "posted_at", "REAL"),                  # when you posted it (starts the 30-min submit window)
     ("jobs", "count", "INTEGER DEFAULT 0"),          # own videos: how many shorts to find
 ]
 

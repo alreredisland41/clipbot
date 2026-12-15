@@ -441,6 +441,24 @@ def process_local(s, cfg, db, path, count=0, start=None, end=None):
     return "done" if "done" in results else (results[0] if results else "failed")
 
 
+def campaign_submit_reminders(cfg, db):
+    """Nudge you once when a posted campaign clip is near the 30-min submit deadline."""
+    warned = set(json.loads(db.get_meta("submit_warned", "[]")))
+    changed = False
+    for c in db.c.execute(
+            "SELECT id, title, posted_at FROM clips WHERE campaign_id IS NOT NULL "
+            "AND posted_at IS NOT NULL AND submitted=0 AND published_url IS NOT NULL").fetchall():
+        left = 30 * 60 - (time.time() - c["posted_at"])
+        if 0 < left <= 8 * 60 and c["id"] not in warned:        # ~8 min before the window closes
+            notify.push(cfg, "Submit your clip soon",
+                        f"\"{c['title']}\" - about {int(left // 60)} min left to submit it to the campaign",
+                        panel_link(cfg))
+            warned.add(c["id"])
+            changed = True
+    if changed:
+        db.set_meta("submit_warned", json.dumps(sorted(warned)))
+
+
 def campaign_cfg(cfg, d):
     """A copy of the config tuned for a campaign: longer, complete moments (20-45s), 1080x1920,
     and the campaign's minimum never trimmed away. Leaves the real config untouched."""
@@ -683,6 +701,7 @@ def phone_worker(cfg, db_path, uploads=True):
                 before = db.stats()["shorts made"]
                 queue_dropped_videos(cfg, db)
                 run_phone_jobs(cfg, db)
+                campaign_submit_reminders(cfg, db)
                 made = db.stats()["shorts made"] > before
                 if uploads and (woken or made) and not control.is_paused(db):
                     upload_pending(cfg, db)
