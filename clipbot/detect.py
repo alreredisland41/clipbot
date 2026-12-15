@@ -151,6 +151,9 @@ def find_moments(loud, chat, d, feats=None):
     if chat is not None:
         c = _smooth(chat[:n], 8)
         parts["chat"] = d["weight_chat"] * _z(c - _smooth(c, 300))
+    kw = d.get("kind_weights") or {}                   # learned from what you keep vs reject
+    if kw:
+        parts = {k: v * float(kw.get(k, 1.0)) for k, v in parts.items()}
     score = sum(parts.values())
     before, after, gap = d["clip_before"], d["clip_after"], d["min_gap"]
     # Twitch mutes parts of past streams (copyrighted music). Those seconds are dead silent.

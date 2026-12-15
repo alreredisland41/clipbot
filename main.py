@@ -26,7 +26,7 @@ import traceback
 
 import yaml
 
-from clipbot import control, dashboard, dedup, detect, edit, notify, sources, updater, voice, writer
+from clipbot import control, dashboard, dedup, detect, edit, learn, notify, sources, updater, voice, writer
 from clipbot.control import activity, log, my_videos_folder, own_streamer
 from clipbot.db import DB
 from clipbot.kick import Kick, KickBlocked
@@ -234,7 +234,7 @@ def make_short(s, cfg, db, source_id, url, start=None, end=None, video=None, sco
     else:
         desc = (f"{meta['title']}\n\nClip from {name}'s stream. Go support them: {credit}\n\n"
                 + " ".join(tags[:5]))
-    db.add_clip(name, source_id, out, meta["title"], desc, meta.get("tags", []), fp, video, start, end, score)
+    db.add_clip(name, source_id, out, meta["title"], desc, meta.get("tags", []), fp, video, start, end, score, kind)
     db.add_moment(video, start, end, name)
     log(f"  ✔ made: {meta['title']}")
     control.jobs_wake.set()          # upload it now (if no approval is needed) without waiting for the scan
@@ -363,7 +363,7 @@ def process_streamer(s, cfg, db, twitch):
                     log("  reading chat replay (max %d min)" % det.get("chat_max_minutes", 10))
                     chat = detect.chat_activity(v["url"], len(loud), det["chat_lag"],
                                                 det.get("chat_max_minutes", 10))
-                moments = detect.find_moments(loud, chat, dict(det, skip_start_minutes=det.get("skip_start_minutes", 8)),
+                moments = detect.find_moments(loud, chat, dict(det, skip_start_minutes=det.get("skip_start_minutes", 8), kind_weights=learn.weights(db)),
                                               feats)
                 log(f"  found {len(moments)} moments (chat {'used' if chat is not None else 'not available'})")
                 if moments:
@@ -399,7 +399,7 @@ def process_local(s, cfg, db, path, count=0, start=None, end=None):
     loud = feats["loud"]
     n = count or int((cfg.get("my_videos") or {}).get("shorts_per_video", 4))
     gap = max(30.0, min(float(det["min_gap"]), length / (n * 2)))   # shorter videos: moments can be closer
-    moments = detect.find_moments(loud, None, dict(det, clips_per_vod=n, min_gap=gap, skip_start_minutes=0), feats)
+    moments = detect.find_moments(loud, None, dict(det, clips_per_vod=n, min_gap=gap, skip_start_minutes=0, kind_weights=learn.weights(db)), feats)
     if not moments:                                          # nothing stood out: take the loudest bit
         mid = float(loud.argmax()) if len(loud) else length / 2
         moments = [(max(0, mid - 15), min(length, mid + 12), 1.0, "hype")]
@@ -889,6 +889,9 @@ def main():
                     log(f"{s['name']} failed:\n" + traceback.format_exc())
             if ready:
                 log(f"✔ check finished: {db.stats()['shorts made'] - before} new short(s)")
+                learned = learn.update(db)
+                if learned:
+                    log(f"🧠 learning from your picks: {learned}")
         elif paused:
             log("⏸ paused - tap Resume in the app to start checking again")
         if not args.no_upload and not control.is_paused(db):

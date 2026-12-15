@@ -81,6 +81,8 @@ a.link{color:#c4b5fd}
     <div class="card" style="margin-top:12px"><b>Latest</b><pre id="recent" style="margin-top:8px"></pre></div>
     <div class="card row"><div style="flex:1"><b>Version</b><div class="dim" id="ver"></div></div>
       <button style="flex:none" onclick="act('/api/update', {}, 'Checking for updates…')">Check for updates</button></div>
+    <div class="card"><b>🧠 What I've learned from your picks</b><div class="dim" id="learned" style="margin-top:6px">…</div>
+      <div class="dim" style="font-size:12px;margin-top:6px">Based on which shorts you approve vs reject. It steers future clips toward the types you keep.</div></div>
   </section>
 
   <section id="shorts"><div id="shortList"><div class="empty">Loading…</div></div></section>
@@ -215,6 +217,7 @@ async function loadStatus() {
   $("recent").textContent = (s.recent || []).join("\n") || "Nothing yet";
   const v = s.version || {};
   $("ver").textContent = (v.message || "installed by hand") + (v.installed ? " · " + v.installed : "") + (v.auto ? " · auto-updates on" : " · auto-updates off");
+  if ($("learned")) $("learned").textContent = s.learned || "still learning from your approvals";
   $("hdr").textContent = s.paused ? "paused" : "";
 }
 
@@ -444,7 +447,7 @@ async function refresh() {
   } catch (e) { if (e.message !== "login") { $("state").textContent = "Can't reach your PC"; $("dot").className = "dot"; $("activity").textContent = "Is ClipBot running and your PC awake?"; } }
 }
 const first = location.hash.slice(1);
-if (["home","shorts","clip","streamers","logs"].includes(first)) show(first); else refresh();
+if (["home","shorts","clip","combine","streamers","logs"].includes(first)) show(first); else refresh();
 setInterval(() => { if (!document.hidden && tab !== "shorts") refresh(); }, 5000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 </script>

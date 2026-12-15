@@ -199,11 +199,12 @@ class Handler(BaseHTTPRequestHandler):
         need = control.require_approval(self.cfg, db)
         waiting = db.c.execute("SELECT COUNT(*) FROM clips WHERE file_deleted=0 AND approval='auto' "
                                "AND youtube_id IS NULL AND tiktok_id IS NULL").fetchone()[0]
-        from clipbot import updater
+        from clipbot import updater, learn
         v = updater.current_version()
         return {
             "version": {"message": v.get("message", ""), "installed": v.get("installed", ""),
                         "auto": bool((self.cfg.get("auto_update") or {}).get("repo"))},
+            "learned": learn.summary(db),
             "my_name": db.get_meta("my_name") or (self.cfg.get("my_videos") or {}).get("name") or "",
             "paused": control.is_paused(db),
             "activity": control.state.get("activity"),

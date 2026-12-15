@@ -40,8 +40,9 @@ MIGRATIONS = [
     ("clips", "end", "REAL"),
     ("clips", "file_deleted", "INTEGER DEFAULT 0"),
     ("clips", "approval", "TEXT DEFAULT 'auto'"),   # auto | approved | rejected
-    ("clips", "score", "REAL DEFAULT 0"),
-    ("jobs", "count", "INTEGER DEFAULT 0"),          # own videos: how many shorts to find           # how good the moment looks (higher = better)
+    ("clips", "score", "REAL DEFAULT 0"),            # how good the moment looked (higher = better)
+    ("clips", "kind", "TEXT DEFAULT ''"),            # what stood out: hype/jumpscare/scream/laughing/chat
+    ("jobs", "count", "INTEGER DEFAULT 0"),          # own videos: how many shorts to find
 ]
 
 PLATFORMS = ("youtube", "tiktok")
@@ -96,13 +97,23 @@ class DB:
 
     # ---- clips ----
     def add_clip(self, streamer, source_id, path, title, description, tags,
-                 fingerprint="", video=None, start=None, end=None, score=0.0):
+                 fingerprint="", video=None, start=None, end=None, score=0.0, kind=""):
         self.c.execute(
             "INSERT INTO clips(streamer,source_id,path,title,description,tags,created_at,"
-            "fingerprint,video,start,end,score) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            "fingerprint,video,start,end,score,kind) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (streamer, source_id, path, title, description, ",".join(tags), time.time(),
-             fingerprint, video, start, end, score))
+             fingerprint, video, start, end, score, kind))
         self.c.commit()
+
+    def decisions_by_kind(self):
+        """How many clips of each kind you've approved vs rejected. Feeds the learning."""
+        rows = self.c.execute(
+            "SELECT kind, approval, COUNT(*) n FROM clips "
+            "WHERE approval IN ('approved','rejected') AND kind<>'' GROUP BY kind, approval").fetchall()
+        out = {}
+        for r in rows:
+            out.setdefault(r["kind"], {"approved": 0, "rejected": 0})[r["approval"]] = r["n"]
+        return out
 
     def fingerprints(self, streamer, limit=3000):
         return self.c.execute(
