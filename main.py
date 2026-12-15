@@ -72,12 +72,16 @@ def tighten(words, length, nominal_end=None, max_extra=6.0):
 
 
 def make_short(s, cfg, db, source_id, url, start=None, end=None, video=None, score=0.0,
-               context="", extend=0.0, kind=""):
-    """Make one short. Checks memory before downloading and again before rendering."""
+               context="", extend=0.0, kind="", fix=None):
+    """Make one short. Checks memory before downloading and again before rendering.
+    fix: when you reported a problem with a short, a redo with an override
+    ({'no_cam': True} to drop a misplaced webcam, {'pad': True} to keep more at the edges).
+    A redo skips the duplicate checks on purpose."""
     name = s["name"]
     dd = cfg.get("dedup", {})
-    # Check 1 (free): have we already used this stretch of this video?
-    if db.overlaps(video, start, end, dd.get("min_overlap", 0.3)):
+    force_no_cam = bool(fix and fix.get("no_cam"))
+    # Check 1 (free): have we already used this stretch of this video? (skipped for a redo)
+    if not fix and db.overlaps(video, start, end, dd.get("min_overlap", 0.3)):
         log(f"  skip: already used {video} around {start:.0f}s")
         return "duplicate"
     d = os.path.join(cfg["work_dir"], safe(name), safe(source_id) + (f"_{int(start)}" if start else ""))
@@ -106,7 +110,7 @@ def make_short(s, cfg, db, source_id, url, start=None, end=None, video=None, sco
 
     # Check 2: does what's said match a short we already made (e.g. same stream on YouTube)?
     fp = dedup.fingerprint(text)
-    twin = dedup.find_duplicate(fp, db.fingerprints(name), dd.get("text_similarity", 0.5))
+    twin = None if fix else dedup.find_duplicate(fp, db.fingerprints(name), dd.get("text_similarity", 0.5))
     if twin:
         log(f"  skip: same moment as an earlier short (\"{twin['title']}\")")
         db.add_moment(video, start, end, name)
@@ -117,6 +121,8 @@ def make_short(s, cfg, db, source_id, url, start=None, end=None, video=None, sco
     length = voice.duration(raw)
     nominal = (end - start) if (start is not None and end is not None and extend) else None
     t0, t1 = tighten(words, length, nominal, extend)
+    if fix and fix.get("pad"):            # you said it cut off abruptly: keep the whole padded window
+        t0, t1 = 0.0, length
     t1 = min(t1, t0 + float(cfg["edit"].get("max_seconds", 59)))
     words = [(a - t0, b - t0, w) for a, b, w in words if a >= t0 - 0.05 and a < t1]
     log(f"  clip {t1 - t0:.0f}s (trimmed {t0:.1f}s of dead air)" if t0 else f"  clip {t1 - t0:.0f}s")
@@ -133,12 +139,15 @@ def make_short(s, cfg, db, source_id, url, start=None, end=None, video=None, sco
     size, _ = edit.probe(raw)
     setting = s.get("webcam", "auto")
     locked = isinstance(setting, dict) and setting.get("lock")
-    if locked:                                   # you locked the spot: always use it, no checks
+    if force_no_cam:                             # you said the webcam was wrong: drop it, use blurred/split
+        cam = None
+        log("  camera: skipped (redo without the floating webcam)")
+    elif locked:                                 # you locked the spot: always use it, no checks
         cam = edit.resolve_webcam(setting.get("box"), raw, size)
         log("  camera: locked spot")
     else:
         cam = edit.resolve_webcam(setting, raw, size)
-    if s.get("webcam", "auto") == "auto":
+    if not force_no_cam and s.get("webcam", "auto") == "auto":
         frames = os.path.join(cfg["work_dir"], "frames")
         os.makedirs(frames, exist_ok=True)
         aref = os.path.join(frames, re.sub(r"[^A-Za-z0-9_-]", "_", name) + "_autocam.png")
@@ -159,7 +168,7 @@ def make_short(s, cfg, db, source_id, url, start=None, end=None, video=None, sco
                     log(f"  face finder missed the webcam - found it at its usual spot ({why})")
             except Exception:
                 pass
-    if isinstance(s.get("webcam"), list):
+    if not force_no_cam and isinstance(s.get("webcam"), list):
         refs = edit.cam_refs_dir(cfg["work_dir"], name)
         old_ref = os.path.join(cfg["work_dir"], "frames", re.sub(r"[^A-Za-z0-9_-]", "_", name) + "_cam.png")
         if not os.path.isdir(refs) and os.path.exists(old_ref):      # camera picture saved by an older version
@@ -198,7 +207,7 @@ def make_short(s, cfg, db, source_id, url, start=None, end=None, video=None, sco
             log(f"  dead-air cut skipped ({e})")
     layout = edit.choose_layout(raw, cam, words, voice.duration(raw), cfg["edit"])
     face_x = None
-    if size[1] <= size[0] and s.get("webcam") != "none":
+    if size[1] <= size[0] and s.get("webcam") != "none" and not force_no_cam:
         try:
             face_x = edit.full_cam_face(raw, cam)        # full-screen webcam? don't show them twice
         except Exception:
@@ -422,6 +431,49 @@ def queue_dropped_videos(cfg, db):
         log(f"📁 new video in my_videos: {f} - queued")
 
 
+def redo_short(cfg, db, clip_id, problem):
+    """You tapped Problem on a short. Rebuild that same moment with a targeted fix.
+    Needs a Twitch/Kick/YouTube source with saved timing; your own uploads can't be redone."""
+    c = db.get_clip(clip_id)
+    if not c:
+        raise ValueError("that short is gone")
+    url = sources.url_from_video_key(c["video"])
+    if not url or c["start"] is None or c["end"] is None:
+        return "cantfix"                      # no source to pull from (upload or clip with no timing)
+    names = {x["name"]: x for x in control.all_streamers(cfg, db)}
+    s = names.get(c["streamer"])
+    if not s:
+        return "cantfix"
+
+    start, end = c["start"], c["end"]
+    fix, extend = {}, 0.0
+    if problem == "webcam":
+        fix = {"no_cam": True}                                   # drop the misplaced webcam
+    elif problem == "abrupt":
+        start, extend = max(0.0, start - 3), 4.0                 # grab a bit more on each side
+        fix = {"pad": True}
+    elif problem == "captions":
+        fix = {}                                                 # a plain redo re-writes the captions
+    else:                                                        # "other" / anything unknown: safest combo
+        start, extend = max(0.0, start - 2), 3.0
+        fix = {"no_cam": True, "pad": True}
+
+    log(f"🔧 redo of short #{clip_id} - problem: {problem}")
+    result = make_short(s, cfg, db, f"redo{clip_id}:{int(time.time())}", url, start, end,
+                        c["video"], score=max(900, c["score"] or 0), extend=extend, fix=fix)
+    if result == "done":
+        db.set_approval(clip_id, "rejected")                     # retire the bad one
+        try:
+            if c["path"] and os.path.exists(c["path"]):
+                os.remove(c["path"])
+        except OSError:
+            pass
+        db.file_gone(clip_id)
+        notify.push(cfg, "Fixed a short", f"Redid {c['streamer']}'s short ({problem}) - check it in the app",
+                    panel_link(cfg))
+    return result
+
+
 def make_compilation(cfg, db, clip_ids, title=""):
     """Join several finished shorts into one video, in the given order, then cut any
     dead air across the joins. Saves it as a new short you can watch, save or post."""
@@ -490,6 +542,16 @@ def run_phone_jobs(cfg, db):
         job = db.next_job()
         if not job:
             return
+        if str(job["url"]).startswith("refix:"):              # you reported a problem: redo the short
+            db.set_job(job["id"], "working")
+            try:
+                _, cid, problem = job["url"].split(":", 2)
+                result = redo_short(cfg, db, int(cid), problem)
+                db.set_job(job["id"], result, None if result == "done" else "couldn't redo this one")
+            except Exception as e:
+                log(f"  redo failed: {e}")
+                db.set_job(job["id"], "failed", str(e)[:200])
+            continue
         if str(job["url"]).startswith("combine:"):            # join several shorts into one
             db.set_job(job["id"], "working")
             try:

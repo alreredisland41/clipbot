@@ -363,6 +363,24 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("already started - restart ClipBot to stop it, or reject the short after")
             control.log(f"📱 clip request #{m.group(1)} cancelled")
             return
+        m = re.fullmatch(r"/api/shorts/(\d+)/problem", path)
+        if m:
+            from clipbot import sources
+            cid = int(m.group(1))
+            c = db.get_clip(cid)
+            if not c:
+                raise ValueError("that short is gone")
+            problem = (data.get("problem") or "other").strip()[:40]
+            note = (data.get("note") or "").strip()[:200]
+            can_fix = bool(sources.url_from_video_key(c["video"])) and c["start"] is not None
+            control.log(f"📱 problem on short #{cid}: {problem}" + (f" - \"{note}\"" if note else "")
+                        + ("" if can_fix else " (can't auto-redo this one)"))
+            if not can_fix:
+                db.set_approval(cid, "rejected")        # still clear it out of the queue
+                return {"ok": True, "fixable": False}
+            jid = db.add_job(f"refix:{cid}:{problem}", c["streamer"])
+            control.jobs_wake.set()
+            return {"ok": True, "fixable": True, "job": jid}
         m = re.fullmatch(r"/api/shorts/(\d+)/context", path)
         if m:
             from clipbot import sources

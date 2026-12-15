@@ -33,7 +33,7 @@ section{display:none}section.on{display:block}
 .stat span{color:var(--dim);font-size:13px}
 button,.btn{appearance:none;border:0;border-radius:12px;padding:13px 16px;font:600 16px inherit;font-family:inherit;
   background:var(--line);color:var(--text);cursor:pointer;flex:1;text-align:center;text-decoration:none}
-button.primary{background:var(--accent)}button.good{background:var(--green);color:#04140a}button.bad{background:#3a1d1f;color:#fca5a5}
+button.primary{background:var(--accent)}button.good{background:var(--green);color:#04140a}button.bad{background:#3a1d1f;color:#fca5a5}button.ghost{background:transparent;border:1px solid var(--line);color:var(--dim)}
 button:active{opacity:.7}
 input,select{width:100%;background:#0f0f13;color:var(--text);border:1px solid var(--line);border-radius:12px;padding:12px;font:16px inherit;font-family:inherit;margin:4px 0 10px}
 label{font-size:13px;color:var(--dim)}
@@ -244,6 +244,17 @@ async function loadShorts() {
       ${pending ? `<div class="title-edit" style="margin-top:10px"><input id="k${c.id}" maxlength="70" placeholder="Add your take (shows on screen 3s)"><button style="flex:none" onclick="addTake(${c.id}, this)">Add</button></div>
         <div class="dim" style="font-size:12px;margin-top:4px">A line of your own (context, opinion, joke) makes the short count as original. Add it before approving.</div>` : ""}
       ${pending && c.approval !== "approved" ? `<div class="row" style="margin-top:10px"><button class="bad" onclick="act('/api/shorts/${c.id}/reject',{},'Rejected - won\\'t be posted')">Reject</button><button class="good" onclick="act('/api/shorts/${c.id}/approve',{},'Approved')">Approve</button></div>` : ""}
+      ${c.has_file ? `<button class="ghost" style="width:100%;margin-top:8px" onclick="toggleProb(${c.id})">⚠ Problem with this short</button>
+        <div id="prob${c.id}" style="display:none;margin-top:8px">
+          <div class="dim" style="font-size:12px;margin-bottom:6px">ClipBot will remake this exact moment with a fix, then retire this one.</div>
+          <div class="row" style="flex-wrap:wrap;gap:6px">
+            <button style="flex:1 1 46%" onclick="reportProb(${c.id},'webcam')">Webcam is wrong</button>
+            <button style="flex:1 1 46%" onclick="reportProb(${c.id},'captions')">Captions are off</button>
+            <button style="flex:1 1 46%" onclick="reportProb(${c.id},'abrupt')">Cuts off abruptly</button>
+            <button style="flex:1 1 46%" onclick="showOther(${c.id})">Other…</button>
+          </div>
+          <div id="other${c.id}" style="display:none;margin-top:8px" class="title-edit"><input id="otext${c.id}" maxlength="200" placeholder="What's wrong? (ClipBot will take its best shot)"><button style="flex:none" onclick="reportProb(${c.id},'other')">Send</button></div>
+        </div>` : ""}
     </div>`;
   }).join("");
 }
@@ -254,6 +265,17 @@ async function addTake(id, btn) {
   btn.disabled = true; btn.textContent = "Adding…";
   try { await api(`/api/shorts/${id}/card`, {text: t}); toast("Added - tap Watch to check it"); loadShorts(); }
   catch (e) { toast(e.message); btn.disabled = false; btn.textContent = "Add"; }
+}
+function toggleProb(id) { const d = $("prob" + id); d.style.display = d.style.display === "none" ? "block" : "none"; }
+function showOther(id) { $("other" + id).style.display = "flex"; }
+async function reportProb(id, problem) {
+  const note = problem === "other" ? ($("otext" + id) || {}).value || "" : "";
+  if (problem === "other" && !note.trim()) { toast("Tell it what's wrong first"); return; }
+  try {
+    const r = await api(`/api/shorts/${id}/problem`, {problem, note});
+    toast(r.fixable ? "Remaking it with a fix - watch for the new one" : "Logged and cleared out (can't auto-redo this one)");
+    refresh();
+  } catch (e) { toast(e.message); }
 }
 async function context(id, side, btn) {
   btn.disabled = true; const was = btn.textContent; btn.textContent = "Queuing…";
