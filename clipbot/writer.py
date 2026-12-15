@@ -92,6 +92,54 @@ explore believe remember happen happens happened understand imagine appear appea
 creepy scary weird random serious crazy insane stupid literally finally suddenly quickly""".split())
 
 
+# words that make a spoken line feel like a catchy, clip-worthy moment
+PUNCHY = set("""what no way how why bro dude stop wait run help god jesus scared insane crazy
+nah yo ayo oh won win lost clutch never ever actually literally hell bruh omg oof yikes
+dead dying bruh nope yep facts chill relax careful behind him her they coming gone done
+hello goodbye please please please""".split())
+# cues that back up an emotion so we don't slap the wrong label on a title
+LAUGH_CUES = ("haha", "ahah", "lmao", "lol", "crying", "can't breathe", "cant breathe", "dying", "hilarious")
+SCARE_CUES = ("oh my god", "what was that", "no no", "jesus", "scared", "behind", "run", "aaa", "ahh", "oh no", "what the")
+
+
+def _clean_line(p):
+    p = p.strip().strip('"').strip()
+    words = p.split()
+    lead = {"so", "and", "but", "um", "uh", "like", "okay", "ok", "well", "yeah", "then", "cause", "because"}
+    while words and words[0].lower().strip(",.") in lead:
+        words = words[1:]
+    return " ".join(words).strip(" ,.-").lower()
+
+
+def best_quote(transcript):
+    """Pick the catchiest line actually said in the clip - a real quote is accurate by definition."""
+    best, best_score = None, 0.0
+    for raw in re.split(r"[.!?\n]+", transcript):
+        line = _clean_line(raw)
+        words = line.split()
+        n = len(words)
+        if n < 2 or n > 9:
+            continue
+        content = [w for w in words if w.strip(",'") not in STOP]
+        if not content:
+            continue
+        low = " " + line + " "
+        score = min(len(content), 3) * 0.4
+        if "!" in raw:
+            score += 1.5
+        if "?" in raw:
+            score += 1.0
+        score += 1.6 * sum(1 for w in words if w.strip(",'!?") in PUNCHY)
+        seen = set()                                             # repeated word: "no no no", "what what"
+        if any(w in seen or seen.add(w) for w in [x.strip(",'!?") for x in words]):
+            score += 1.3
+        if n <= 6:
+            score += 0.8
+        if score > best_score:
+            best_score, best = score, line
+    return best if best_score >= 2.6 else None
+
+
 def keywords(transcript, streamer=""):
     """What the moment is about: words that get repeated (the raptor... the raptor...), not filler."""
     import collections
@@ -104,14 +152,31 @@ def keywords(transcript, streamer=""):
     return repeated[:2]          # a word said only once is usually not what the clip is about
 
 
+def _kind_supported(kind, transcript):
+    """Only let a title use jumpscare/scream/laughing wording if the words back it up,
+    so we stop mislabeling calm moments as jumpscares."""
+    low = transcript.lower()
+    if kind == "laughing":
+        return any(c in low for c in LAUGH_CUES)
+    if kind in ("jumpscare", "scream"):
+        return any(c in low for c in SCARE_CUES)
+    return False
+
+
 def unique_offline_phrase(streamer, transcript, kind, avoid):
     used = {t.split(":", 1)[-1].strip().lower() for t in avoid}
+    # 1) best: a real line from the clip (accurate because it was actually said)
+    q = best_quote(transcript)
+    if q and q not in used and 2 <= len(q.split()) <= 9:
+        return q
+    # 2) a phrase built around what the clip is about; only use emotion wording if the words support it
     kws = keywords(transcript, streamer)
-    first = [t.format(kw=kw) for kw in kws for t in TEMPLATES.get(kind, [])]   # fits the moment type
-    rest = [t.format(kw=kw) for kw in kws for t in TEMPLATES[""]]
-    random.shuffle(first)
-    random.shuffle(rest)
-    for o in first + rest:
+    tmpl = TEMPLATES[""][:]
+    if _kind_supported(kind, transcript):
+        tmpl = TEMPLATES.get(kind, []) + tmpl
+    options = [t.format(kw=kw) for kw in kws for t in tmpl]
+    random.shuffle(options)
+    for o in options:
         if o.lower() not in used:
             return o
     return None
@@ -120,11 +185,16 @@ def unique_offline_phrase(streamer, transcript, kind, avoid):
 def write_meta(streamer, transcript, cfg, context="", avoid=(), kind=""):
     examples = cfg.get("title_examples") or DEFAULT_EXAMPLES
     fallback = list(dict.fromkeys((cfg.get("fallback_titles") or examples) + MORE_FALLBACKS))
-    if kind in BY_KIND:
-        fallback = BY_KIND[kind]
+    # only mix in emotion-flavored generic lines when the words actually back up that emotion
+    if kind in BY_KIND and _kind_supported(kind, transcript):
+        fallback = BY_KIND[kind] + fallback
     used = {t.split(":", 1)[-1].strip().lower() for t in avoid}
     fresh = [f for f in fallback if f.lower() not in used] or fallback
     built = unique_offline_phrase(streamer, transcript, kind, avoid)   # built from what was said
+    if not built and kind in BY_KIND and _kind_supported(kind, transcript):
+        emo = [f for f in BY_KIND[kind] if f.lower() not in used]      # a supported emotion beats a random line
+        if emo:
+            built = random.choice(emo)
     meta = {"title": _title(streamer, built or random.choice(fresh)), "hook": "",
             "tags": [streamer, "stream highlights", "funny moments"]}
 
