@@ -230,11 +230,12 @@ async function loadShorts() {
     if (c.youtube_id) b.push(`<a class="badge g" href="https://youtube.com/shorts/${esc(c.youtube_id)}" target="_blank">YouTube ↗</a>`);
     if (c.tiktok_id) b.push(`<span class="badge g">TikTok ✓</span>`);
     if (c.approval === "rejected") b.push(`<span class="badge r">Rejected</span>`);
+    else if (c.approval === "problem") b.push(`<span class="badge">⚠ Problem reported · redoing</span>`);
     else if (c.approval === "approved" && !c.youtube_id && !c.tiktok_id) b.push(`<span class="badge p">Approved · queued</span>`);
     else if (!c.youtube_id && !c.tiktok_id && c.has_file) b.push(need ? `<span class="badge a">Needs approval</span>` : `<span class="badge p">Queued</span>`);
     if (c.youtube_tries >= 3 || c.tiktok_tries >= 3) b.push(`<span class="badge r">Upload failed</span>`);
     if (!c.has_file) b.push(`<span class="badge">File cleaned up</span>`);
-    const pending = c.has_file && !c.youtube_id && !c.tiktok_id && c.approval !== "rejected";
+    const pending = c.has_file && !c.youtube_id && !c.tiktok_id && c.approval !== "rejected" && c.approval !== "problem";
     return `<div class="card">
       <div class="dim">${esc(c.streamer)} · ${ago(c.created_at)}</div>
       ${pending ? `<div class="title-edit" style="margin:8px 0"><input id="t${c.id}" value="${esc(c.title)}"><button style="flex:none" onclick="saveTitle(${c.id})">Save</button></div>`

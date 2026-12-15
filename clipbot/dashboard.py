@@ -377,7 +377,7 @@ class Handler(BaseHTTPRequestHandler):
             control.log(f"📱 problem on short #{cid}: {problem}" + (f" - \"{note}\"" if note else "")
                         + ("" if can_fix else " (can't auto-redo this one)"))
             if not can_fix:
-                db.set_approval(cid, "rejected")        # still clear it out of the queue
+                db.set_approval(cid, "problem")        # clear it out, but don't count as a taste reject
                 return {"ok": True, "fixable": False}
             jid = db.add_job(f"refix:{cid}:{problem}", c["streamer"])
             control.jobs_wake.set()

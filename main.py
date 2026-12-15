@@ -462,7 +462,7 @@ def redo_short(cfg, db, clip_id, problem):
     result = make_short(s, cfg, db, f"redo{clip_id}:{int(time.time())}", url, start, end,
                         c["video"], score=max(900, c["score"] or 0), extend=extend, fix=fix)
     if result == "done":
-        db.set_approval(clip_id, "rejected")                     # retire the bad one
+        db.set_approval(clip_id, "problem")                      # retire the bad one (not a taste reject)
         try:
             if c["path"] and os.path.exists(c["path"]):
                 os.remove(c["path"])

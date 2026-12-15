@@ -157,7 +157,10 @@ class DB:
         return self.c.execute(f"SELECT * FROM clips WHERE file_deleted=0 AND {done}").fetchall()
 
     def rejected_with_files(self):
-        return self.c.execute("SELECT * FROM clips WHERE file_deleted=0 AND approval='rejected'").fetchall()
+        # 'problem' = you reported an issue and it's being redone; clean its file up like a reject,
+        # but note it's counted separately so it never skews what ClipBot learns about your taste.
+        return self.c.execute(
+            "SELECT * FROM clips WHERE file_deleted=0 AND approval IN ('rejected','problem')").fetchall()
 
     def waiting_count(self):
         """Shorts made but not uploaded anywhere yet (and not rejected)."""
