@@ -159,6 +159,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, control.all_streamers(self.cfg, db))
         if path == "/api/jobs":
             return self.send(200, db.recent_jobs())
+        if path == "/api/campaigns":
+            return self.send(200, self.campaigns_list(db))
+        m = re.fullmatch(r"/api/campaigns/(\d+)/clips", path)
+        if m:
+            return self.send(200, self.campaign_clips(db, int(m.group(1))))
         m = re.fullmatch(r"/api/streamers/(.+)/frame", path)
         if m:
             from urllib.parse import unquote
@@ -218,9 +223,43 @@ class Handler(BaseHTTPRequestHandler):
             "recent": list(control.LOG)[-6:],
         }
 
+    def campaigns_list(self, db):
+        from clipbot import campaigns
+        out = []
+        for c in db.campaigns():
+            clips = db.campaign_clips(c["id"])
+            out.append({
+                "id": c["id"], "name": c["name"], "data": c["data"],
+                "counts": {
+                    "made": len(clips),
+                    "approved": sum(1 for x in clips if x["approval"] == "approved"),
+                    "rejected": sum(1 for x in clips if x["approval"] == "rejected"),
+                    "posted": sum(1 for x in clips if x["published_url"]),
+                    "submitted": sum(1 for x in clips if x["submitted"]),
+                },
+                "payout": campaigns.payout_summary(clips, c["data"]),
+            })
+        return out
+
+    def campaign_clips(self, db, cid):
+        from clipbot import campaigns
+        c = db.get_campaign(cid)
+        if not c:
+            return []
+        out = []
+        for x in db.campaign_clips(cid):
+            out.append({k: x[k] for k in ("id", "title", "created_at", "approval", "published_url",
+                                          "views", "submitted", "audience_pct", "warn")}
+                       | {"has_file": not x["file_deleted"] and os.path.exists(x["path"] or ""),
+                          "earnings": round(campaigns.earnings(x["views"], c["data"]), 2),
+                          "length": round((x["end"] or 0) - (x["start"] or 0), 1)})
+        return out
+
     def shorts(self, db):
         out = []
         for c in db.recent_clips():
+            if c.get("campaign_id"):          # campaign clips live in the Paid tab, not here
+                continue
             out.append({k: c[k] for k in ("id", "streamer", "title", "created_at", "youtube_id",
                                           "tiktok_id", "approval", "youtube_tries", "tiktok_tries")}
                        | {"has_file": not c["file_deleted"] and os.path.exists(c["path"] or "")})
@@ -341,6 +380,84 @@ class Handler(BaseHTTPRequestHandler):
             control.log(f"📱 clip request #{jid} queued: {url}")
             control.jobs_wake.set()
             return {"ok": True, "job": jid}
+        if path == "/api/campaigns":                     # add a new campaign (no code change needed)
+            name = (data.get("name") or "").strip()[:120]
+            if not name:
+                raise ValueError("give the campaign a name")
+            d = {
+                "active": True,
+                "source_url": (data.get("source_url") or "").strip(),
+                "source_path": (data.get("source_path") or "").strip(),
+                "episode_label": (data.get("episode_label") or name)[:120],
+                "hashtags": [h if h.startswith("#") else "#" + h
+                             for h in re.split(r"[,\s]+", (data.get("hashtags") or "").strip()) if h],
+                "mention": (data.get("mention") or "").strip(),
+                "submit_url": (data.get("submit_url") or "").strip(),
+                "platforms": [p.strip() for p in re.split(r"[,\s]+", (data.get("platforms") or "tiktok,instagram")) if p.strip()],
+                "pay_per_1k": float(data.get("pay_per_1k") or 1.0),
+                "min_payout": float(data.get("min_payout") or 0),
+                "max_payout": float(data.get("max_payout") or 0) or 1e9,
+                "min_len": float(data.get("min_len") or 7),
+                "target_min": float(data.get("target_min") or 20),
+                "target_max": float(data.get("target_max") or 45),
+                "shorts_per_episode": int(data.get("shorts_per_episode") or 6),
+                "banned_terms": [b.strip() for b in re.split(r"[,]+", (data.get("banned_terms") or "")) if b.strip()],
+                "no_political": bool(data.get("no_political", False)),
+                "rules": [r.strip() for r in (data.get("rules") or "").split("\n") if r.strip()],
+            }
+            cid = db.add_campaign(name, d)
+            control.log(f"🎯 new campaign added: {name}")
+            return {"ok": True, "id": cid}
+        m = re.fullmatch(r"/api/campaigns/(\d+)", path)
+        if m:                                            # edit a campaign's fields (merge)
+            cid = int(m.group(1))
+            c = db.get_campaign(cid)
+            if not c:
+                raise ValueError("campaign not found")
+            d = c["data"]
+            for k in ("source_url", "source_path", "mention", "submit_url", "episode_label"):
+                if k in data:
+                    d[k] = (data[k] or "").strip()
+            for k in ("pay_per_1k", "min_payout", "max_payout", "min_len", "target_min", "target_max"):
+                if k in data and data[k] not in ("", None):
+                    d[k] = float(data[k])
+            if "shorts_per_episode" in data and data["shorts_per_episode"]:
+                d["shorts_per_episode"] = int(data["shorts_per_episode"])
+            if "active" in data:
+                d["active"] = bool(data["active"])
+            if "hashtags" in data:
+                d["hashtags"] = [h if h.startswith("#") else "#" + h
+                                 for h in re.split(r"[,\s]+", (data["hashtags"] or "").strip()) if h]
+            db.update_campaign(cid, d)
+            return {"ok": True}
+        m = re.fullmatch(r"/api/campaigns/(\d+)/scan", path)
+        if m:
+            cid = int(m.group(1))
+            c = db.get_campaign(cid)
+            if not c:
+                raise ValueError("campaign not found")
+            if not (c["data"].get("source_url") or c["data"].get("source_path")):
+                raise ValueError("add the campaign's Dropbox link or a local file first")
+            if db.has_job_for(f"campaign:{cid}"):
+                raise ValueError("already scanning this campaign")
+            jid = db.add_job(f"campaign:{cid}", c["name"])
+            control.jobs_wake.set()
+            return {"ok": True, "job": jid}
+        m = re.fullmatch(r"/api/shorts/(\d+)/publish", path)
+        if m:                                            # you posted it: record url / views / audience
+            cid = int(m.group(1))
+            fields = {}
+            if "published_url" in data:
+                fields["published_url"] = (data["published_url"] or "").strip()[:500]
+            if "views" in data and data["views"] not in ("", None):
+                fields["views"] = max(0, int(data["views"]))
+            if "audience_pct" in data and data["audience_pct"] not in ("", None):
+                fields["audience_pct"] = max(0.0, min(100.0, float(data["audience_pct"])))
+            if "submitted" in data:
+                fields["submitted"] = 1 if data["submitted"] else 0
+            if fields:
+                db.set_clip_fields(cid, **fields)
+            return {"ok": True}
         if path == "/api/combine":
             ids = data.get("ids") or []
             if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):

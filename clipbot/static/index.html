@@ -128,6 +128,36 @@ a.link{color:#c4b5fd}
     <div id="combineList"><div class="empty">Loading…</div></div>
   </section>
 
+  <section id="campaigns">
+    <div id="campaignList"><div class="empty">Loading…</div></div>
+    <div class="card">
+      <button class="ghost" style="width:100%" onclick="toggleAddCampaign()">+ Add another campaign</button>
+      <div id="addCampaign" style="display:none;margin-top:10px">
+        <div class="dim" style="font-size:12px;margin-bottom:8px">Add any future campaign here - no code changes needed.</div>
+        <label>Campaign name</label><input id="nc_name" placeholder="Brand x Agency - Show">
+        <label>Dropbox link or local file path</label><input id="nc_src" placeholder="https://dropbox.com/... or C:\videos\ep.mp4">
+        <label>Required hashtags (space or comma separated)</label><input id="nc_tags" placeholder="#SHOWNAME">
+        <label>Required @mention</label><input id="nc_mention" placeholder="@brand">
+        <label>Submission page URL</label><input id="nc_submit" placeholder="https://contentrewards.com/...">
+        <label>Platforms to prioritize</label><input id="nc_platforms" placeholder="tiktok, instagram">
+        <div class="row">
+          <div style="flex:1"><label>$ per 1,000 views</label><input id="nc_rate" type="number" step="0.1" value="1"></div>
+          <div style="flex:1"><label>Min payout $</label><input id="nc_min" type="number" value="3"></div>
+          <div style="flex:1"><label>Max payout $</label><input id="nc_max" type="number" value="200"></div>
+        </div>
+        <div class="row">
+          <div style="flex:1"><label>Min clip sec</label><input id="nc_minlen" type="number" value="7"></div>
+          <div style="flex:1"><label>Target min</label><input id="nc_tmin" type="number" value="20"></div>
+          <div style="flex:1"><label>Target max</label><input id="nc_tmax" type="number" value="45"></div>
+        </div>
+        <label>Banned terms (comma separated)</label><input id="nc_banned" placeholder="faze">
+        <label>Rules (one per line)</label><textarea id="nc_rules" rows="3" placeholder="One rule per line"></textarea>
+        <label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" id="nc_nopol" style="width:auto"> Flag political content</label>
+        <button class="primary" style="width:100%;margin-top:10px" onclick="addCampaign()">Add campaign</button>
+      </div>
+    </div>
+  </section>
+
   <section id="streamers">
     <div id="streamerList"></div>
     <div class="card">
@@ -150,6 +180,7 @@ a.link{color:#c4b5fd}
   <a href="#shorts" data-t="shorts"><span class="i">▶</span>Shorts</a>
   <a href="#clip" data-t="clip"><span class="i">✂</span>Clip</a>
   <a href="#combine" data-t="combine"><span class="i">⧉</span>Combine</a>
+  <a href="#campaigns" data-t="campaigns"><span class="i">💰</span>Paid</a>
   <a href="#streamers" data-t="streamers"><span class="i">☺</span>Streamers</a>
   <a href="#logs" data-t="logs"><span class="i">≡</span>Log</a>
 </nav>
@@ -300,6 +331,95 @@ async function context(id, side, btn) {
 }
 function saveTitle(id) { act(`/api/shorts/${id}/title`, {title: $("t" + id).value}, "Title saved"); }
 
+async function loadCampaigns() {
+  const list = await api("/api/campaigns");
+  const wrap = $("campaignList");
+  if (!list.length) { wrap.innerHTML = `<div class="empty">No campaigns yet.</div>`; return; }
+  const parts = [];
+  for (const c of list) {
+    const d = c.data, p = c.payout;
+    const haveSrc = d.source_url || d.source_path;
+    parts.push(`<div class="card">
+      <b>${esc(c.name)}</b>
+      <div class="dim" style="font-size:12px;margin:4px 0 8px">${esc((d.platforms||[]).join(" · "))} · $${d.pay_per_1k}/1k views · min $${d.min_payout} · max $${d.max_payout}</div>
+      <details style="margin-bottom:8px"><summary class="dim" style="font-size:13px">Campaign rules</summary>
+        <ul style="margin:6px 0 0;padding-left:18px" class="dim">${(d.rules||[]).map(r=>`<li>${esc(r)}</li>`).join("")}</ul></details>
+      <label>Dropbox link or local file path</label>
+      <div class="title-edit"><input id="src${c.id}" value="${esc(d.source_url||d.source_path||"")}" placeholder="paste the campaign video link"><button style="flex:none" onclick="saveSource(${c.id})">Save</button></div>
+      <div class="row" style="margin-top:10px">
+        <button class="primary" style="flex:1" onclick="scanCampaign(${c.id})" ${haveSrc?"":"disabled"}>${haveSrc?"Find clips":"Add a source first"}</button>
+        ${d.submit_url?`<a class="btn" style="flex:none" href="${esc(d.submit_url)}" target="_blank">Submit page ↗</a>`:""}
+      </div>
+      <div class="row" style="margin-top:10px;flex-wrap:wrap;gap:10px">
+        <div style="flex:1 1 30%"><div class="dim" style="font-size:12px">Made</div><b>${c.counts.made}</b></div>
+        <div style="flex:1 1 30%"><div class="dim" style="font-size:12px">Posted</div><b>${c.counts.posted}</b></div>
+        <div style="flex:1 1 30%"><div class="dim" style="font-size:12px">Total views</div><b>${p.total_views.toLocaleString()}</b></div>
+        <div style="flex:1 1 30%"><div class="dim" style="font-size:12px">Estimated</div><b>$${p.estimated.toFixed(2)}</b></div>
+        <div style="flex:1 1 30%"><div class="dim" style="font-size:12px">Payable</div><b>${p.payable?"yes":"not yet ($"+p.min_payout+" min)"}</b></div>
+        <div style="flex:1 1 30%"><div class="dim" style="font-size:12px">US/UK/CA/AU ≥40%</div><b>${p.audience_ok===null?"—":p.audience_ok?"✓":"✗"}</b></div>
+      </div>
+      <div id="cclips${c.id}" style="margin-top:12px"><button class="ghost" style="width:100%" onclick="loadCampaignClips(${c.id})">Show clips (${c.counts.made})</button></div>
+    </div>`);
+  }
+  wrap.innerHTML = parts.join("");
+}
+async function loadCampaignClips(cid) {
+  const clips = await api(`/api/campaigns/${cid}/clips`);
+  const box = $("cclips" + cid);
+  if (!clips.length) { box.innerHTML = `<div class="dim">No clips made yet. Tap "Find clips" above.</div>`; return; }
+  box.innerHTML = clips.map(c => {
+    const done = c.approval === "approved";
+    return `<div class="card" style="background:var(--bg2)">
+      <div class="row"><b style="flex:1">${esc(c.title)}</b><span class="dim">${c.length}s</span></div>
+      ${c.warn?`<div class="badge r" style="margin:6px 0;white-space:normal;display:block">⚠ ${esc(c.warn)}</div>`:""}
+      ${c.has_file?`<div class="row" style="margin-top:8px"><a class="btn" style="flex:1" href="/video/${c.id}" target="_blank">▶ Watch</a><a class="btn" style="flex:none" href="/video/${c.id}?download=1" download>⬇ Save</a></div>`:`<div class="dim">file cleaned up</div>`}
+      <div class="row" style="margin-top:8px">
+        <button class="bad" onclick="act('/api/shorts/${c.id}/reject',{},'Rejected')">Reject</button>
+        <button class="good" onclick="act('/api/shorts/${c.id}/approve',{},'Approved - post it, then paste the link below')">${done?"Approved ✓":"Approve"}</button>
+      </div>
+      <label style="margin-top:8px">Published URL (paste after you post it)</label>
+      <input id="pub${c.id}" value="${esc(c.published_url||"")}" placeholder="https://tiktok.com/...">
+      <div class="row">
+        <div style="flex:1"><label>Views</label><input id="views${c.id}" type="number" value="${c.views||0}"></div>
+        <div style="flex:1"><label>% US/UK/CA/AU</label><input id="aud${c.id}" type="number" value="${c.audience_pct??""}" placeholder="from analytics"></div>
+      </div>
+      <div class="row" style="margin-top:8px;align-items:center">
+        <label style="flex:1;display:flex;align-items:center;gap:8px"><input type="checkbox" id="sub${c.id}" ${c.submitted?"checked":""} style="width:auto"> Submitted to campaign</label>
+        <button style="flex:none" onclick="savePublish(${c.id},${cid})">Save · $${c.earnings.toFixed(2)}</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+async function saveSource(cid) {
+  const v = $("src" + cid).value.trim();
+  const body = /^https?:\/\//i.test(v) ? {source_url: v, source_path: ""} : {source_path: v, source_url: ""};
+  try { await api(`/api/campaigns/${cid}`, body); toast("Saved"); } catch (e) { toast(e.message); }
+}
+async function scanCampaign(cid) {
+  try { await api(`/api/campaigns/${cid}/scan`, {}); toast("Downloading & scanning - clips will appear here"); }
+  catch (e) { toast(e.message); }
+}
+async function savePublish(cid, campaignId) {
+  const body = {published_url: $("pub"+cid).value, views: $("views"+cid).value || 0,
+                submitted: $("sub"+cid).checked};
+  const a = $("aud"+cid).value; if (a !== "") body.audience_pct = a;
+  try { await api(`/api/shorts/${cid}/publish`, body); toast("Saved"); loadCampaignClips(campaignId); loadCampaigns(); }
+  catch (e) { toast(e.message); }
+}
+function toggleAddCampaign() { const d = $("addCampaign"); d.style.display = d.style.display === "none" ? "block" : "none"; }
+async function addCampaign() {
+  const g = id => $(id).value;
+  if (!g("nc_name").trim()) { toast("Give it a name"); return; }
+  const src = g("nc_src").trim();
+  const body = {name: g("nc_name"), mention: g("nc_mention"), hashtags: g("nc_tags"),
+    submit_url: g("nc_submit"), platforms: g("nc_platforms"), pay_per_1k: g("nc_rate"),
+    min_payout: g("nc_min"), max_payout: g("nc_max"), min_len: g("nc_minlen"),
+    target_min: g("nc_tmin"), target_max: g("nc_tmax"), banned_terms: g("nc_banned"),
+    rules: g("nc_rules"), no_political: $("nc_nopol").checked};
+  if (/^https?:\/\//i.test(src)) body.source_url = src; else body.source_path = src;
+  try { await api("/api/campaigns", body); toast("Campaign added"); toggleAddCampaign(); loadCampaigns(); }
+  catch (e) { toast(e.message); }
+}
 let combineSel = [];
 async function loadCombine() {
   const list = (await api("/api/shorts")).filter(c => c.has_file);
@@ -454,12 +574,13 @@ async function refresh() {
     if (tab === "shorts") await loadShorts();
     if (tab === "clip") { await loadStreamers(); await loadJobs(); }
     if (tab === "combine") await loadCombine();
+    if (tab === "campaigns") await loadCampaigns();
     if (tab === "streamers") await loadStreamers();
     if (tab === "logs") { const l = await api("/api/logs"); $("logText").textContent = l.lines.slice().reverse().join("\n") || "Empty"; }
   } catch (e) { if (e.message !== "login") { $("state").textContent = "Can't reach your PC"; $("dot").className = "dot"; $("activity").textContent = "Is ClipBot running and your PC awake?"; } }
 }
 const first = location.hash.slice(1);
-if (["home","shorts","clip","combine","streamers","logs"].includes(first)) show(first); else refresh();
+if (["home","shorts","clip","combine","campaigns","streamers","logs"].includes(first)) show(first); else refresh();
 setInterval(() => { if (!document.hidden && tab !== "shorts") refresh(); }, 5000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 </script>

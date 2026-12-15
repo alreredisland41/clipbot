@@ -169,6 +169,26 @@ def video_key_for(url):
     return None
 
 
+def fetch_to_file(url, dest):
+    """Download a direct video link (e.g. a campaign's Dropbox file) to dest. Runs on your PC,
+    where the network is open. Turns a Dropbox share link into a direct download."""
+    import re
+    u = url.strip()
+    if "dropbox.com" in u:
+        u = re.sub(r"[?&]dl=0", "", u)
+        u = u + ("&" if "?" in u else "?") + "dl=1"
+        u = u.replace("www.dropbox.com", "dl.dropboxusercontent.com")
+    with requests.get(u, stream=True, timeout=120) as r:
+        r.raise_for_status()
+        tmp = dest + ".part"
+        with open(tmp, "wb") as f:
+            for chunk in r.iter_content(chunk_size=1 << 20):
+                if chunk:
+                    f.write(chunk)
+        os.replace(tmp, dest)
+    return dest
+
+
 def url_from_video_key(video):
     """Rebuild a downloadable link from the key stored on a clip (twitch:/kick:/yt:).
     Returns None for keys we can't turn back into a link (e.g. your own uploaded files)."""

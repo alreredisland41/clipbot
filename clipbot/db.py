@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS jobs(
     id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT, streamer TEXT, start REAL, end REAL,
     status TEXT DEFAULT 'queued', error TEXT, created REAL);
 CREATE TABLE IF NOT EXISTS extra_streamers(name TEXT PRIMARY KEY, data TEXT);
+CREATE TABLE IF NOT EXISTS campaigns(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, data TEXT, created_at REAL);
 """
 
 # Columns added after the first version, so an older clipbot.db upgrades itself.
@@ -42,6 +44,12 @@ MIGRATIONS = [
     ("clips", "approval", "TEXT DEFAULT 'auto'"),   # auto | approved | rejected
     ("clips", "score", "REAL DEFAULT 0"),            # how good the moment looked (higher = better)
     ("clips", "kind", "TEXT DEFAULT ''"),            # what stood out: hype/jumpscare/scream/laughing/chat
+    ("clips", "campaign_id", "INTEGER"),             # paid campaign this clip belongs to (NULL = normal streamer clip)
+    ("clips", "published_url", "TEXT"),              # where you posted it (you paste this in)
+    ("clips", "views", "INTEGER DEFAULT 0"),         # views you entered, for earnings tracking
+    ("clips", "submitted", "INTEGER DEFAULT 0"),     # you marked it submitted to the campaign
+    ("clips", "audience_pct", "REAL"),               # % of audience from US/UK/CA/AU (from your analytics)
+    ("clips", "warn", "TEXT DEFAULT ''"),            # compliance flag to eyeball before posting
     ("jobs", "count", "INTEGER DEFAULT 0"),          # own videos: how many shorts to find
 ]
 
@@ -123,9 +131,50 @@ class DB:
     def pending(self, platform, require_approval=False):
         assert platform in PLATFORMS
         ok = "approval='approved'" if require_approval else "approval<>'rejected'"
+        # campaign clips are posted by hand, so they never enter the auto-upload queue
         return self.c.execute(
             f"SELECT * FROM clips WHERE {platform}_id IS NULL AND {platform}_tries < 3 "
-            f"AND file_deleted=0 AND {ok} ORDER BY created_at").fetchall()
+            f"AND file_deleted=0 AND campaign_id IS NULL AND {ok} ORDER BY created_at").fetchall()
+
+    # ---- paid campaigns ----
+    def campaigns(self):
+        return [dict(r, data=json.loads(r["data"])) for r in
+                self.c.execute("SELECT * FROM campaigns ORDER BY id").fetchall()]
+
+    def get_campaign(self, cid):
+        r = self.c.execute("SELECT * FROM campaigns WHERE id=?", (cid,)).fetchone()
+        return dict(r, data=json.loads(r["data"])) if r else None
+
+    def add_campaign(self, name, data):
+        cur = self.c.execute("INSERT INTO campaigns(name,data,created_at) VALUES(?,?,?)",
+                             (name, json.dumps(data), time.time()))
+        self.c.commit()
+        return cur.lastrowid
+
+    def update_campaign(self, cid, data):
+        self.c.execute("UPDATE campaigns SET data=? WHERE id=?", (json.dumps(data), cid))
+        self.c.commit()
+
+    def campaign_clips(self, cid):
+        return [dict(r) for r in self.c.execute(
+            "SELECT * FROM clips WHERE campaign_id=? ORDER BY created_at DESC", (cid,)).fetchall()]
+
+    def fingerprint_in_other_campaign(self, fp, cid, thresh=0.5):
+        """Has this same moment already been used for a DIFFERENT campaign? (don't double-submit)"""
+        if not fp:
+            return False
+        import clipbot.dedup as dedup
+        for r in self.c.execute(
+                "SELECT fingerprint FROM clips WHERE campaign_id IS NOT NULL AND campaign_id<>? "
+                "AND fingerprint IS NOT NULL AND fingerprint<>''", (cid,)).fetchall():
+            if dedup.similarity(fp, r["fingerprint"]) >= thresh:
+                return True
+        return False
+
+    def set_clip_fields(self, clip_id, **fields):
+        cols = ", ".join(f"{k}=?" for k in fields)
+        self.c.execute(f"UPDATE clips SET {cols} WHERE id=?", (*fields.values(), clip_id))
+        self.c.commit()
 
     def uploaded(self, clip_id, platform, remote_id):
         self.c.execute(f"UPDATE clips SET {platform}_id=?, {platform}_at=? WHERE id=?",
@@ -163,9 +212,10 @@ class DB:
             "SELECT * FROM clips WHERE file_deleted=0 AND approval IN ('rejected','problem')").fetchall()
 
     def waiting_count(self):
-        """Shorts made but not uploaded anywhere yet (and not rejected)."""
+        """Streamer shorts made but not uploaded anywhere yet (and not rejected).
+        Campaign clips are posted by hand, so they don't count toward the scan pause."""
         return self.c.execute("SELECT COUNT(*) FROM clips WHERE file_deleted=0 AND approval<>'rejected' "
-                              "AND youtube_id IS NULL AND tiktok_id IS NULL").fetchone()[0]
+                              "AND youtube_id IS NULL AND tiktok_id IS NULL AND campaign_id IS NULL").fetchone()[0]
 
     def stale(self, days):
         return self.c.execute("SELECT * FROM clips WHERE file_deleted=0 AND created_at < ?",

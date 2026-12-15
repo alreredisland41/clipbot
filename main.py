@@ -124,6 +124,12 @@ def make_short(s, cfg, db, source_id, url, start=None, end=None, video=None, sco
     if fix and fix.get("pad"):            # you said it cut off abruptly: keep the whole padded window
         t0, t1 = 0.0, length
     t1 = min(t1, t0 + float(cfg["edit"].get("max_seconds", 59)))
+    if s.get("campaign"):                               # campaign rule: never post a clip under the minimum
+        min_len = float((s.get("campaign_data") or {}).get("min_len", 7.0))
+        if t1 - t0 < min_len:
+            log(f"  skipped: clip is {t1 - t0:.1f}s, under the campaign's {min_len:.0f}s minimum")
+            shutil.rmtree(d, ignore_errors=True)
+            return "tooshort"
     words = [(a - t0, b - t0, w) for a, b, w in words if a >= t0 - 0.05 and a < t1]
     log(f"  clip {t1 - t0:.0f}s (trimmed {t0:.1f}s of dead air)" if t0 else f"  clip {t1 - t0:.0f}s")
 
@@ -224,17 +230,37 @@ def make_short(s, cfg, db, source_id, url, start=None, end=None, video=None, sco
     edit.render(raw, out, words, cam, cfg["edit"], hook_text, hook_audio, hook_len, vo.get("duck_volume", 0.25),
                 layout, style, t0, t1 - t0, face_x)
 
-    credit = s.get("credit") or ""
-    tags = [f"#{safe(name).lower().replace('_', '')}", "#twitch", "#streamerclips", "#gaming"]
-    if meta.get("game"):
-        tags.insert(1, "#" + re.sub(r"[^a-z0-9]", "", meta["game"].lower()))
-    if s.get("local"):
-        tags = [t for t in tags if t not in ("#twitch", "#streamerclips")] + ["#shorts"]
-        desc = f"{meta['title']}\n\n" + " ".join(tags[:5])
+    campaign = s.get("campaign")
+    warn = ""
+    if campaign:                                   # paid campaign: compliant caption + rule checks
+        from clipbot import campaigns
+        cd = s.get("campaign_data") or {}
+        phrase = meta["title"]
+        prefix = name.lower() + ": "
+        if phrase.lower().startswith(prefix):          # drop the long campaign name from the title
+            phrase = phrase[len(prefix):]
+        title, _changed = campaigns.scrub_title(phrase, cd)            # strip FaZe etc. from our title
+        meta["title"] = title
+        desc = campaigns.caption_for(title, cd)                        # title + #LOVEANDJUSTICE + @hardscope
+        warn = campaigns.compliance_warnings(text, title, cd)
+        if db.fingerprint_in_other_campaign(fp, campaign):
+            warn = (warn + "; " if warn else "") + "same moment already used for another campaign - don't double-submit"
+        tags = cd.get("hashtags", [])
     else:
-        desc = (f"{meta['title']}\n\nClip from {name}'s stream. Go support them: {credit}\n\n"
-                + " ".join(tags[:5]))
+        credit = s.get("credit") or ""
+        tags = [f"#{safe(name).lower().replace('_', '')}", "#twitch", "#streamerclips", "#gaming"]
+        if meta.get("game"):
+            tags.insert(1, "#" + re.sub(r"[^a-z0-9]", "", meta["game"].lower()))
+        if s.get("local"):
+            tags = [t for t in tags if t not in ("#twitch", "#streamerclips")] + ["#shorts"]
+            desc = f"{meta['title']}\n\n" + " ".join(tags[:5])
+        else:
+            desc = (f"{meta['title']}\n\nClip from {name}'s stream. Go support them: {credit}\n\n"
+                    + " ".join(tags[:5]))
     db.add_clip(name, source_id, out, meta["title"], desc, meta.get("tags", []), fp, video, start, end, score, kind)
+    if campaign:
+        new_id = db.c.execute("SELECT MAX(id) FROM clips").fetchone()[0]
+        db.set_clip_fields(new_id, campaign_id=campaign, warn=warn, approval="auto")
     db.add_moment(video, start, end, name)
     log(f"  ✔ made: {meta['title']}")
     control.jobs_wake.set()          # upload it now (if no approval is needed) without waiting for the scan
@@ -415,6 +441,51 @@ def process_local(s, cfg, db, path, count=0, start=None, end=None):
     return "done" if "done" in results else (results[0] if results else "failed")
 
 
+def campaign_cfg(cfg, d):
+    """A copy of the config tuned for a campaign: longer, complete moments (20-45s), 1080x1920,
+    and the campaign's minimum never trimmed away. Leaves the real config untouched."""
+    import copy
+    c = copy.deepcopy(cfg)
+    c["edit"] = dict(c.get("edit", {}))
+    c["edit"]["max_seconds"] = float(d.get("target_max", 45))
+    c["edit"]["out_w"] = int(d.get("export_w", 1080))
+    c["edit"]["out_h"] = int(d.get("export_h", 1920))
+    c["detection"] = dict(c.get("detection", {}))
+    c["detection"]["clip_before"] = 8.0                 # grab the lead-in so the moment makes sense alone
+    c["detection"]["clip_after"] = float(d.get("target_max", 45)) - 12
+    c["detection"]["skip_boring"] = True
+    return c
+
+
+def process_campaign(cfg, db, campaign_id, count=0):
+    """Download (or find) a campaign's episode and cut compliant shorts from it."""
+    from clipbot import campaigns
+    c = db.get_campaign(campaign_id)
+    if not c:
+        raise ValueError("campaign not found")
+    d = c["data"]
+    s = campaigns.as_streamer(c)
+    # find the source file: a local path, or download the Dropbox/direct link
+    path = (d.get("source_path") or "").strip()
+    if not path or not os.path.exists(path):
+        url = (d.get("source_url") or "").strip()
+        if not url:
+            raise ValueError("add a Dropbox link or a local file for this campaign first")
+        folder = os.path.join(cfg["work_dir"], "campaigns", str(campaign_id))
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "episode.mp4")
+        if not os.path.exists(path):
+            activity(f"downloading campaign footage for {c['name']}")
+            log(f"🎬 downloading campaign source for {c['name']}")
+            sources.fetch_to_file(url, path)
+            d["source_path"] = path
+            db.update_campaign(campaign_id, d)
+    ccfg = campaign_cfg(cfg, d)
+    n = count or int(d.get("shorts_per_episode", 6))
+    log(f"🎯 scanning campaign episode for {c['name']} ({n} clips)")
+    return process_local(s, ccfg, db, path, count=n)
+
+
 def queue_dropped_videos(cfg, db):
     """Videos you drop into the my_videos folder on your PC get queued automatically."""
     folder = my_videos_folder(cfg)
@@ -542,6 +613,16 @@ def run_phone_jobs(cfg, db):
         job = db.next_job()
         if not job:
             return
+        if str(job["url"]).startswith("campaign:"):           # scan a paid-campaign episode
+            db.set_job(job["id"], "working")
+            try:
+                result = process_campaign(cfg, db, int(job["url"].split(":", 1)[1]))
+                db.set_job(job["id"], result)
+            except Exception as e:
+                log(f"  campaign scan failed: {e}")
+                db.set_job(job["id"], "failed", str(e)[:200])
+                notify.push(cfg, "Campaign scan failed", str(e)[:200])
+            continue
         if str(job["url"]).startswith("refix:"):              # you reported a problem: redo the short
             db.set_job(job["id"], "working")
             try:
@@ -839,6 +920,8 @@ def main():
     cfg.setdefault("streamers", [])
     os.makedirs(cfg["work_dir"], exist_ok=True)
     db = DB(os.path.join(cfg["work_dir"], "clipbot.db"))
+    from clipbot import campaigns
+    campaigns.seed_default(db)          # add the HardScope campaign once (edit/add more in the app)
     if args.stats:
         return show_stats(cfg, db)
     sources.KICK_COOKIES_BROWSER = (cfg.get("kick") or {}).get("cookies_from_browser", "")
