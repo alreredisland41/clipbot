@@ -415,7 +415,13 @@ class Handler(BaseHTTPRequestHandler):
             if not c:
                 raise ValueError("campaign not found")
             d = c["data"]
-            for k in ("source_url", "source_path", "mention", "submit_url", "episode_label"):
+            if "source_url" in data:                     # new link: forget the old download + error
+                new_url = (data["source_url"] or "").strip()
+                if new_url != d.get("source_url", ""):
+                    d["source_path"] = ""
+                    d["last_error"] = ""
+                d["source_url"] = new_url
+            for k in ("source_path", "mention", "submit_url", "episode_label"):
                 if k in data:
                     d[k] = (data[k] or "").strip()
             for k in ("pay_per_1k", "min_payout", "max_payout", "min_len", "target_min", "target_max"):

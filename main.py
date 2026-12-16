@@ -441,6 +441,14 @@ def process_local(s, cfg, db, path, count=0, start=None, end=None):
     return "done" if "done" in results else (results[0] if results else "failed")
 
 
+def valid_video(path):
+    """True if the file is a real, playable video with a duration (not an HTML error page etc.)."""
+    try:
+        return voice.duration(path) > 1.0
+    except Exception:
+        return False
+
+
 def campaign_submit_reminders(cfg, db):
     """Nudge you once when a posted campaign clip is near the 30-min submit deadline."""
     warned = set(json.loads(db.get_meta("submit_warned", "[]")))
@@ -484,7 +492,24 @@ def process_campaign(cfg, db, campaign_id, count=0):
     d = c["data"]
     s = campaigns.as_streamer(c)
     # find the source file: a local path, or download the Dropbox/direct link
+    def record_error(msg):
+        d["last_error"] = msg
+        db.update_campaign(campaign_id, d)
+
+    def fail(msg, bad_path=None):
+        if bad_path:
+            try:
+                os.remove(bad_path)
+            except OSError:
+                pass
+        record_error(msg)
+        raise ValueError(msg)
+
     path = (d.get("source_path") or "").strip()
+    # use a cached file only if it's actually a valid video; otherwise fall through and re-download
+    if path and os.path.exists(path) and not valid_video(path):
+        d["source_path"] = ""
+        path = ""
     if not path or not os.path.exists(path):
         url = (d.get("source_url") or "").strip()
         if not url:
@@ -492,12 +517,18 @@ def process_campaign(cfg, db, campaign_id, count=0):
         folder = os.path.join(cfg["work_dir"], "campaigns", str(campaign_id))
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, "episode.mp4")
-        if not os.path.exists(path):
-            activity(f"downloading campaign footage for {c['name']}")
-            log(f"🎬 downloading campaign source for {c['name']}")
+        activity(f"downloading campaign footage for {c['name']}")
+        log(f"🎬 downloading campaign source for {c['name']}")
+        try:
             sources.fetch_to_file(url, path)
-            d["source_path"] = path
-            db.update_campaign(campaign_id, d)
+        except Exception as e:
+            fail(str(e), path if os.path.exists(path) else None)
+        if not valid_video(path):                   # make sure it's really playable before committing
+            fail("the downloaded file isn't a playable video - for Dropbox, open the file, hit Share, "
+                 "Copy link, and paste that (make sure it's set to 'Anyone with the link')", path)
+        d["source_path"] = path
+        d["last_error"] = ""
+        db.update_campaign(campaign_id, d)
     ccfg = campaign_cfg(cfg, d)
     n = count or int(d.get("shorts_per_episode", 6))
     log(f"🎯 scanning campaign episode for {c['name']} ({n} clips)")

@@ -174,17 +174,27 @@ def fetch_to_file(url, dest):
     where the network is open. Turns a Dropbox share link into a direct download."""
     import re
     u = url.strip()
-    if "dropbox.com" in u:
-        u = re.sub(r"[?&]dl=0", "", u)
+    if "dropbox.com" in u:                       # force a direct download, keep the host as-is
+        u = re.sub(r"[?&]dl=0", "", u)           # (swapping the host breaks newer /scl/fi/ links)
+        u = re.sub(r"[?&]dl=1", "", u)
         u = u + ("&" if "?" in u else "?") + "dl=1"
-        u = u.replace("www.dropbox.com", "dl.dropboxusercontent.com")
-    with requests.get(u, stream=True, timeout=120) as r:
+    headers = {"User-Agent": "Mozilla/5.0"}
+    with requests.get(u, stream=True, timeout=180, headers=headers, allow_redirects=True) as r:
         r.raise_for_status()
+        ctype = r.headers.get("Content-Type", "").lower()
+        if "text/html" in ctype:                 # got a web page, not the file
+            raise ValueError("that link opened a web page, not a video file - use a direct link to the "
+                             "MP4 (Dropbox: 'Copy link', make sure it's shareable), not a folder or preview page")
         tmp = dest + ".part"
+        got = 0
         with open(tmp, "wb") as f:
             for chunk in r.iter_content(chunk_size=1 << 20):
                 if chunk:
                     f.write(chunk)
+                    got += len(chunk)
+        if got < 100_000:                        # way too small to be an episode - almost certainly an error page
+            os.remove(tmp)
+            raise ValueError("the download was empty or tiny - check the link is public and points right at the video")
         os.replace(tmp, dest)
     return dest
 

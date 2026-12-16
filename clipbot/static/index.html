@@ -348,6 +348,7 @@ async function loadCampaigns() {
         <ul style="margin:6px 0 0;padding-left:18px" class="dim">${(d.rules||[]).map(r=>`<li>${esc(r)}</li>`).join("")}</ul></details>
       <label>Dropbox link or local file path</label>
       <div class="title-edit"><input id="src${c.id}" value="${esc(d.source_url||d.source_path||"")}" placeholder="paste the campaign video link"><button style="flex:none" onclick="saveSource(${c.id})">Save</button></div>
+      ${d.last_error?`<div class="badge r" style="margin-top:6px;white-space:normal;display:block">⚠ ${esc(d.last_error)}</div>`:""}
       <div class="row" style="margin-top:10px">
         <button class="primary" style="flex:1" onclick="scanCampaign(${c.id})" ${haveSrc?"":"disabled"}>${haveSrc?"Find clips":"Add a source first"}</button>
         ${d.submit_url?`<a class="btn" style="flex:none" href="${esc(d.submit_url)}" target="_blank">Submit page ↗</a>`:""}
