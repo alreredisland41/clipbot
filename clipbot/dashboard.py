@@ -446,6 +446,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("add the campaign's Dropbox link or a local file first")
             if db.has_job_for(f"campaign:{cid}"):
                 raise ValueError("already scanning this campaign")
+            if c["data"].get("last_error"):          # clear the old error when you kick off a new scan
+                d = c["data"]; d["last_error"] = ""; db.update_campaign(cid, d)
             jid = db.add_job(f"campaign:{cid}", c["name"])
             control.jobs_wake.set()
             return {"ok": True, "job": jid}

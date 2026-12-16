@@ -529,8 +529,8 @@ def process_campaign(cfg, db, campaign_id, count=0):
         except Exception as e:
             fail(f"couldn't download that link - {str(e)[:150]}", path if os.path.exists(path) else None)
         if not valid_video(path):                   # make sure it's really playable before committing
-            fail("the downloaded file isn't a playable video - for Dropbox, open the file, hit Share, "
-                 "Copy link, and paste that (make sure it's set to 'Anyone with the link')", path)
+            fail("that link didn't give a playable video. Use a YouTube link, a direct .mp4 link, or a "
+                 "Dropbox 'Copy link' set to 'Anyone with the link' - not a webpage or a locked file", path)
         d["source_path"] = path
         d["last_error"] = ""
         db.update_campaign(campaign_id, d)
