@@ -73,6 +73,26 @@ def download_audio(url, base):
     return _find(base)
 
 
+def is_direct_file_url(url):
+    """A link we can just download with plain HTTP (a real file), vs. a page yt-dlp must extract."""
+    low = (url or "").lower().split("?")[0]
+    return low.endswith(VIDEO_EXTS) or "dropbox.com" in (url or "")
+
+
+def download_full_video(url, dest):
+    """Download a whole video from YouTube/Twitch/etc. to dest, using yt-dlp (handles the pages
+    a plain download can't). For campaign footage that lives on a streaming site."""
+    base = os.path.splitext(dest)[0]
+    opts = {"quiet": True, "no_warnings": True,
+            "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+            "merge_output_format": "mp4", "outtmpl": base + ".%(ext)s"}
+    _run(url, opts)
+    f = _find(base)
+    if f != dest:
+        os.replace(f, dest)
+    return dest
+
+
 VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".flv", ".ts")
 
 

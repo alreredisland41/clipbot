@@ -520,9 +520,12 @@ def process_campaign(cfg, db, campaign_id, count=0):
         activity(f"downloading campaign footage for {c['name']}")
         log(f"🎬 downloading campaign source for {c['name']}")
         try:
-            sources.fetch_to_file(url, path)
+            if sources.is_direct_file_url(url):
+                sources.fetch_to_file(url, path)        # Dropbox / direct .mp4 link
+            else:
+                sources.download_full_video(url, path)  # YouTube / Twitch / other video page
         except Exception as e:
-            fail(str(e), path if os.path.exists(path) else None)
+            fail(f"couldn't download that link - {str(e)[:150]}", path if os.path.exists(path) else None)
         if not valid_video(path):                   # make sure it's really playable before committing
             fail("the downloaded file isn't a playable video - for Dropbox, open the file, hit Share, "
                  "Copy link, and paste that (make sure it's set to 'Anyone with the link')", path)
