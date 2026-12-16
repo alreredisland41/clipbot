@@ -81,16 +81,38 @@ def is_direct_file_url(url):
 
 def download_full_video(url, dest):
     """Download a whole video from YouTube/Twitch/etc. to dest, using yt-dlp (handles the pages
-    a plain download can't). For campaign footage that lives on a streaming site."""
+    a plain download can't). For campaign footage that lives on a streaming site.
+
+    YouTube often 403s the default download, so we try a few of its player clients - the
+    android/ios/tv ones usually get through - and a progressive (single-file) format first."""
     base = os.path.splitext(dest)[0]
-    opts = {"quiet": True, "no_warnings": True,
-            "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
-            "merge_output_format": "mp4", "outtmpl": base + ".%(ext)s"}
-    _run(url, opts)
-    f = _find(base)
-    if f != dest:
-        os.replace(f, dest)
-    return dest
+    is_yt = any(h in (url or "") for h in ("youtube.com", "youtu.be"))
+    attempts = [["android"], ["ios"], ["tv"], ["web"]] if is_yt else [None]
+    last = None
+    for client in attempts:
+        for f in glob.glob(glob.escape(base) + ".*"):     # clear partials from a failed attempt
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+        opts = {"quiet": True, "no_warnings": True,
+                "format": "best[ext=mp4]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best",
+                "merge_output_format": "mp4", "outtmpl": base + ".%(ext)s",
+                "retries": 5, "fragment_retries": 5}
+        if client:
+            opts["extractor_args"] = {"youtube": {"player_client": client}}
+        try:
+            _run(url, opts)
+            f = _find(base)
+            if f != dest:
+                os.replace(f, dest)
+            return dest
+        except Exception as e:
+            last = e
+            if client:
+                print(f"    youtube {client[0]} client didn't work, trying another")
+            continue
+    raise last
 
 
 VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".flv", ".ts")
