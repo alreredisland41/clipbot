@@ -598,7 +598,8 @@ async function refresh() {
 }
 const first = location.hash.slice(1);
 if (["home","shorts","clip","combine","campaigns","streamers","logs"].includes(first)) show(first); else refresh();
-setInterval(() => { if (!document.hidden && tab !== "shorts") refresh(); }, 5000);
+// don't auto-refresh tabs you type into (shorts, campaigns) - it would wipe open sections and inputs
+setInterval(() => { if (!document.hidden && tab !== "shorts" && tab !== "campaigns") refresh(); }, 5000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 </script>
 </body>
