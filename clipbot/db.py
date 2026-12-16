@@ -52,6 +52,7 @@ MIGRATIONS = [
     ("clips", "warn", "TEXT DEFAULT ''"),            # compliance flag to eyeball before posting
     ("clips", "posted_at", "REAL"),                  # when you posted it (starts the 30-min submit window)
     ("jobs", "count", "INTEGER DEFAULT 0"),          # own videos: how many shorts to find
+    ("jobs", "started_at", "REAL"),                  # when a job went to 'working' (to spot stuck ones)
 ]
 
 PLATFORMS = ("youtube", "tiktok")
@@ -262,8 +263,28 @@ class DB:
         return dict(r) if r else None
 
     def set_job(self, job_id, status, error=None):
-        self.c.execute("UPDATE jobs SET status=?, error=? WHERE id=?", (status, error, job_id))
+        if status == "working":
+            self.c.execute("UPDATE jobs SET status=?, error=?, started_at=? WHERE id=?",
+                           (status, error, time.time(), job_id))
+        else:
+            self.c.execute("UPDATE jobs SET status=?, error=? WHERE id=?", (status, error, job_id))
         self.c.commit()
+
+    def abandon_stuck_jobs(self):
+        """On startup, nothing is really running, so any job still marked 'working' is a leftover
+        from a crash or a kill. Abandon it so it never blocks updates again. Returns how many."""
+        cur = self.c.execute(
+            "UPDATE jobs SET status='failed', error='interrupted - abandoned on restart' WHERE status='working'")
+        self.c.commit()
+        return cur.rowcount
+
+    def working_jobs_age(self):
+        """Seconds the oldest 'working' job has been running (None if none). NULL started_at reads as very old."""
+        r = self.c.execute("SELECT MIN(COALESCE(started_at, 0)) m, COUNT(*) n "
+                           "FROM jobs WHERE status='working'").fetchone()
+        if not r or not r["n"]:
+            return None
+        return time.time() - (r["m"] or 0)
 
     def has_job_for(self, url):
         return self.c.execute("SELECT 1 FROM jobs WHERE url=?", (url,)).fetchone() is not None

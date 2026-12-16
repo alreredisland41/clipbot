@@ -732,10 +732,19 @@ def maybe_update(cfg, db, force=False):
         if force:
             log(f"⬆ ClipBot is {msg if not new else 'on the version you rolled back to'}")
         return
-    busy = db.c.execute("SELECT COUNT(*) FROM jobs WHERE status='working'").fetchone()[0]
-    if busy or control.upload_lock.locked():
-        log("⬆ update ready - waiting until the current short/upload finishes")
+    age = db.working_jobs_age()
+    busy = age is not None
+    # a forced check (you tapped "Check for updates") pushes past a job stuck 20+ min
+    force_past = force and busy and age > 20 * 60
+    if (busy and not force_past) or control.upload_lock.locked():
+        if force and busy:
+            log("⬆ update ready - the current job is still going; it'll install once that finishes")
+        else:
+            log("⬆ update ready - waiting until the current short/upload finishes")
         return
+    if force_past:
+        log("⬆ the current job has been stuck a while - clearing it and updating")
+        db.abandon_stuck_jobs()
     log(f"⬆ installing update: {new['message']}")
     try:
         updater.install(cfg, new)
@@ -939,6 +948,9 @@ def main():
     cfg.setdefault("streamers", [])
     os.makedirs(cfg["work_dir"], exist_ok=True)
     db = DB(os.path.join(cfg["work_dir"], "clipbot.db"))
+    stuck = db.abandon_stuck_jobs()     # clear any job left 'working' by a crash, so updates aren't blocked
+    if stuck:
+        log(f"⚠ cleared {stuck} stuck job(s) from last run")
     from clipbot import campaigns
     campaigns.seed_default(db)          # add the HardScope campaign once (edit/add more in the app)
     if args.stats:
