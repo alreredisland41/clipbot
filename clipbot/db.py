@@ -296,7 +296,10 @@ class DB:
         return time.time() - (r["m"] or 0)
 
     def has_job_for(self, url):
-        return self.c.execute("SELECT 1 FROM jobs WHERE url=?", (url,)).fetchone() is not None
+        # only an active job blocks a re-run; a finished or failed one shouldn't
+        return self.c.execute(
+            "SELECT 1 FROM jobs WHERE url=? AND status IN ('queued','working')",
+            (url,)).fetchone() is not None
 
     def recent_jobs(self, limit=15):
         return [dict(r) for r in self.c.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,))]
