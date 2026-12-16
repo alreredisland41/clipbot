@@ -282,6 +282,8 @@ def process_streamer(s, cfg, db, twitch):
         return
     if not s.get("enabled", True):
         return
+    if db.campaign_job_active():        # a paid campaign scan is waiting/running - give it the CPU first
+        return
     log(f"== {s['name']}")
     activity(f"checking {s['name']}")
     det = cfg["detection"]
@@ -1017,7 +1019,9 @@ def main():
             except Exception:
                 log("phone requests failed:\n" + traceback.format_exc())
         paused = control.is_paused(db) and not forced
-        if not args.upload_only and not paused:
+        if not args.upload_only and not paused and db.campaign_job_active():
+            log("💰 paid campaign clips first - streamer scans resume once it's done")
+        elif not args.upload_only and not paused:
             ready = [x for x in control.all_streamers(cfg, db)
                      if x.get("approved") and x.get("enabled", True) and not x.get("local")]
             if not ready:

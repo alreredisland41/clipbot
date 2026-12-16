@@ -259,8 +259,17 @@ class DB:
         return cur.lastrowid
 
     def next_job(self):
-        r = self.c.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+        # campaign scans (the paid ones) jump the queue; then oldest first
+        r = self.c.execute(
+            "SELECT * FROM jobs WHERE status='queued' "
+            "ORDER BY (url LIKE 'campaign:%') DESC, id LIMIT 1").fetchone()
         return dict(r) if r else None
+
+    def campaign_job_active(self):
+        """Is a paid-campaign scan queued or running right now? (used to hold streamer scans back)"""
+        return self.c.execute(
+            "SELECT COUNT(*) FROM jobs WHERE url LIKE 'campaign:%' "
+            "AND status IN ('queued','working')").fetchone()[0] > 0
 
     def set_job(self, job_id, status, error=None):
         if status == "working":
