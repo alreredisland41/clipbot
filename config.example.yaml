@@ -85,6 +85,8 @@ edit:
   font: Arial Black
   font_size: 88
   rotate_styles: true
+  word_pop: true             # captions pop word-by-word, active word enlarges (TikTok style)
+  dynamic_zoom: true         # follow the subject with a punch-in zoom on big moments (single-subject + campaign clips)
   cut_silence: true          # jump-cut dead air (no talking, no sudden sounds) inside clips
   silence_min: 1.2           # quiet gaps longer than this (seconds) get cut
   silence_keep: 0.35         # leave this much of a beat so payoffs still land        # vary caption looks so shorts don't look mass-produced

@@ -227,8 +227,22 @@ def make_short(s, cfg, db, source_id, url, start=None, end=None, video=None, sco
                             "webcam focus" if layout == "cam" else
                             f"webcam {cam}" if cam else "no webcam, blurred layout") + ")")
     style = edit.pick_style(cfg["edit"])
-    edit.render(raw, out, words, cam, cfg["edit"], hook_text, hook_audio, hook_len, vo.get("duck_volume", 0.25),
-                layout, style, t0, t1 - t0, face_x)
+    # TikTok-style subject-following punch-in zoom for single-subject clips (and all campaign clips)
+    single = vertical or layout in ("fullcam", "cam")
+    use_dynamic = cfg["edit"].get("dynamic_zoom", True) and (s.get("campaign") or single)
+    done = False
+    if use_dynamic:
+        try:
+            pops = edit.zoom_beats(raw, t0, t1 - t0)
+            log(f"  dynamic reframe + punch-in zoom ({len(pops)} beats)")
+            done = edit.render_dynamic(raw, out, words, cfg["edit"], hook_text, hook_audio, hook_len,
+                                       vo.get("duck_volume", 0.25), style, t0, t1 - t0, pops)
+        except Exception as e:
+            log(f"  dynamic reframe hit a snag ({str(e)[:80]}); using the normal layout")
+            done = False
+    if not done:
+        edit.render(raw, out, words, cam, cfg["edit"], hook_text, hook_audio, hook_len,
+                    vo.get("duck_volume", 0.25), layout, style, t0, t1 - t0, face_x)
 
     campaign = s.get("campaign")
     warn = ""

@@ -488,13 +488,21 @@ def build_ass(words, path, cfg, has_cam, hook_text="", hook_len=0.0, layout="spl
         cur.append(w)
     if cur:
         chunks.append(cur)
+    pop = cfg.get("word_pop", True)
     for chunk in chunks:
         for j, (s, e, _) in enumerate(chunk):
             end = chunk[j + 1][0] if j + 1 < len(chunk) else e + 0.15
-            text = " ".join(
-                f"{{\\c{hl}}}{_clean(t)}{{\\c&HFFFFFF&}}" if k == j else _clean(t)
-                for k, (_, _, t) in enumerate(chunk))
-            lines.append(f"Dialogue: 0,{_t(s)},{_t(end)},Cap,,0,0,0,,{text}")
+            parts = []
+            for k, (_, _, t) in enumerate(chunk):
+                word = _clean(t)
+                if k == j:
+                    if pop:   # active word pops bigger, then settles, in the highlight colour
+                        parts.append(f"{{\\c{hl}\\fscx128\\fscy128\\t(0,110,\\fscx108\\fscy108)}}{word}{{\\r}}")
+                    else:
+                        parts.append(f"{{\\c{hl}}}{word}{{\\c&HFFFFFF&}}")
+                else:
+                    parts.append(word)
+            lines.append(f"Dialogue: 0,{_t(s)},{_t(end)},Cap,,0,0,0,,{' '.join(parts)}")
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
 
@@ -528,6 +536,183 @@ def add_text_card(path, text, cfg, seconds=3.5):
                    cwd=workdir, check=True)
     os.replace(tmp, path)
     os.remove(ass)
+
+
+def zoom_beats(src, trim_start=0.0, duration=None, max_beats=6):
+    """Timestamps (relative to the clip) of the most exciting audio spikes - where to punch in."""
+    import numpy as np
+    cmd = ["ffmpeg", "-v", "error"]
+    if trim_start > 0:
+        cmd += ["-ss", f"{trim_start:.2f}"]
+    if duration:
+        cmd += ["-t", f"{duration:.2f}"]
+    cmd += ["-i", os.path.abspath(src), "-ac", "1", "-ar", "8000", "-f", "s16le", "-"]
+    try:
+        raw = subprocess.run(cmd, capture_output=True).stdout
+    except Exception:
+        return []
+    a = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
+    if a.size < 8000:
+        return []
+    hop = 800                                            # 0.1s frames
+    energy = np.array([np.sqrt((a[i:i+hop]**2).mean() + 1)
+                       for i in range(0, len(a) - hop, hop)])
+    k = np.ones(20) / 20
+    base = np.maximum(np.convolve(energy, k, mode="same"), 1.0)
+    jump = (energy - base) / base                        # how much louder than the recent average
+    beats, i = [], 2
+    while i < len(jump) - 1:
+        if jump[i] > 0.8 and jump[i] >= jump[i-1] and jump[i] >= jump[i+1]:
+            beats.append((jump[i], i * 0.1))
+            i += 8                                        # don't stack punches within 0.8s
+        else:
+            i += 1
+    beats.sort(reverse=True)
+    return sorted(t for _, t in beats[:max_beats])
+
+
+def dynamic_reframe(src, out, cfg, pop_times=None, trim_start=0.0, duration=None, zoom_amp=0.12):
+    """Follow the subject (face if found, else the moving action) with a smoothed 9:16 crop that
+    punches in on the big moments. Writes a 1080x1920 video with NO captions and NO audio.
+    Returns True on success, False if it couldn't (caller falls back to the normal render)."""
+    import cv2
+    import numpy as np
+    try:
+        casc = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+        cap = cv2.VideoCapture(os.path.abspath(src))
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30
+        sw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        sh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        start_f = int(trim_start * fps)
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) - start_f
+        if duration:
+            total = min(total, int(duration * fps))
+        if total < 5 or sw < 2 or sh < 2:
+            cap.release(); return False
+        step = max(1, int(round(fps / 6)))
+        cxs, cys, ths, prev = [], [], [], None
+        cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
+        idx = 0
+        while idx < total:
+            ok, fr = cap.read()
+            if not ok:
+                break
+            if idx % step == 0:
+                cx, cy, th, prev = _subject(fr, prev, casc, sw, sh)
+                cxs.append(cx); cys.append(cy); ths.append(th)
+            idx += 1
+        cap.release()
+        if len(cxs) < 2:
+            return False
+        cxs, cys, ths = _ema(cxs, 0.15), _ema(cys, 0.15), _ema(ths, 0.08)
+
+        def samp(arr, i):
+            p = i / step
+            a = min(int(p), len(arr) - 1); b = min(a + 1, len(arr) - 1); f = p - a
+            return arr[a] * (1 - f) + arr[b] * f
+
+        pops = pop_times or []
+        enc = (["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "21", "-b:v", "0"]
+               if video_encoder(cfg.get("encoder", "auto")) == "nvenc"
+               else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"])
+        proc = subprocess.Popen(
+            ["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24",
+             "-s", f"{W}x{H}", "-r", f"{fps:.3f}", "-i", "pipe:0", "-an",
+             *enc, "-pix_fmt", "yuv420p", "-movflags", "+faststart", os.path.abspath(out)],
+            stdin=subprocess.PIPE)
+        cap = cv2.VideoCapture(os.path.abspath(src))
+        cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
+        idx = 0
+        while idx < total:
+            ok, fr = cap.read()
+            if not ok:
+                break
+            t = idx / fps
+            cx, cy, bh = samp(cxs, idx), samp(cys, idx), samp(ths, idx)
+            pulse = min(1.0, sum(np.exp(-((t - tp) / 0.22) ** 2) for tp in pops))
+            ch = bh * (1 - zoom_amp * pulse)
+            ch = max(sh * 0.45, min(sh, ch)); cw = ch * W / H
+            if cw > sw:
+                cw = sw; ch = cw * H / W
+            x = int(min(max(0, cx - cw / 2), sw - cw))
+            y = int(min(max(0, cy - ch / 2), sh - ch))
+            crop = fr[y:y + int(ch), x:x + int(cw)]
+            if crop.size:
+                proc.stdin.write(cv2.resize(crop, (W, H)).tobytes())
+            idx += 1
+        cap.release(); proc.stdin.close(); proc.wait()
+        return proc.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 1000
+    except Exception as e:
+        print(f"    dynamic reframe failed ({e}); using the normal layout")
+        return False
+
+
+def _subject(frame, prev_small, casc, sw, sh):
+    import cv2
+    import numpy as np
+    g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    faces = casc.detectMultiScale(g, 1.1, 5, minSize=(max(60, sh // 14),) * 2)
+    small = cv2.resize(g, (max(1, sw // 8), max(1, sh // 8)))
+    if len(faces):
+        x, y, w, h = max(faces, key=lambda f: f[2] * f[3])
+        return x + w / 2, y + h / 2, min(sh, h / 0.42), small
+    cx, cy, th = sw / 2, sh * 0.45, sh * 0.82          # default: centred, mild zoom
+    if prev_small is not None:
+        d = cv2.absdiff(small, prev_small)
+        d[d < 18] = 0
+        if d.sum() > small.size * 2:                   # enough motion to trust a centroid
+            ys, xs = np.nonzero(d)
+            wsum = d[ys, xs].astype(np.float32)
+            cx = float((xs * wsum).sum() / wsum.sum()) * 8
+            cy = float((ys * wsum).sum() / wsum.sum()) * 8
+    return cx, cy, th, small
+
+
+def _ema(vals, a):
+    out, s = [], vals[0]
+    for v in vals:
+        s = a * v + (1 - a) * s
+        out.append(s)
+    return out
+
+
+def render_dynamic(src, out, words, cfg, hook_text="", hook_audio=None, hook_len=0.0, duck=0.25,
+                   style=None, trim_start=0.0, duration=None, pop_times=None):
+    """The TikTok-style render: subject-following punch-in zoom, then word-pop captions on top."""
+    workdir = os.path.dirname(os.path.abspath(out))
+    reframed = os.path.join(workdir, "reframed.mp4")
+    if not dynamic_reframe(src, reframed, cfg, pop_times, trim_start, duration):
+        return False
+    build_ass(words, os.path.join(workdir, "captions.ass"), cfg, False, hook_text, hook_len, "split", style)
+    _, has_audio = probe(src)
+    cmd = ["ffmpeg", "-y", "-v", "error", "-i", os.path.abspath(reframed)]
+    if trim_start > 0:
+        cmd += ["-ss", f"{trim_start:.2f}"]
+    cmd += ["-i", os.path.abspath(src)]                 # second input just for its audio
+    graph = "[0:v]ass=captions.ass[v]"
+    amap = None
+    if hook_audio and has_audio:
+        cmd += ["-i", os.path.abspath(hook_audio)]
+        graph += (f";[1:a]volume='if(lt(t,{hook_len + 0.3:.2f}),{duck},1)':eval=frame[a0];"
+                  f"[2:a]volume=1.5[a1];[a0][a1]amix=inputs=2:duration=first:normalize=0[a]")
+        amap = "[a]"
+    elif has_audio:
+        amap = "1:a"
+    cmd += ["-filter_complex", graph, "-map", "[v]"]
+    if amap:
+        cmd += ["-map", amap, "-c:a", "aac", "-b:a", "160k"]
+    enc = (["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "21", "-b:v", "0"]
+           if video_encoder(cfg.get("encoder", "auto")) == "nvenc"
+           else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"])
+    length = min(float(cfg.get("max_seconds", 59)), duration or 1e9)
+    cmd += ["-t", f"{length:.2f}", "-r", "30", *enc, "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart", os.path.abspath(out)]
+    subprocess.run(cmd, cwd=workdir, check=True)
+    try:
+        os.remove(reframed)
+    except OSError:
+        pass
+    return True
 
 
 def render(src, out, words, cam_box, cfg, hook_text="", hook_audio=None, hook_len=0.0, duck=0.25,
