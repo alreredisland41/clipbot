@@ -140,6 +140,46 @@ def best_quote(transcript):
     return best if best_score >= 2.6 else None
 
 
+KIND_TAGS = {
+    "jumpscare": ["scary", "horror", "jumpscare"],
+    "scream": ["scary", "funnymoments"],
+    "laughing": ["funny", "funnymoments", "lmao"],
+    "special": ["insane", "crazy"],
+}
+REACH_TAGS = ["shorts", "fyp", "viral", "trending"]        # broad reach
+GENERIC_STREAM = ["twitch", "twitchclips", "gaming", "streamer", "streamerclips"]
+
+
+def choose_hashtags(title, kind="", streamer="", game="", is_local=False, base_tags=(), limit=14):
+    """Pick a mix of reach + content tags for one clip, so it gets in front of more people.
+    Content-aware: pulls from the title, the moment type, the game and the streamer."""
+    def norm(t):
+        return "#" + re.sub(r"[^a-z0-9]", "", str(t).lower())
+
+    picked, seen = [], set()
+
+    def add(t):
+        h = norm(t)
+        if len(h) > 2 and h not in seen:
+            seen.add(h); picked.append(h)
+
+    for t in REACH_TAGS:                                     # always-on reach
+        add(t)
+    for t in KIND_TAGS.get(kind, ["funnymoments"]):         # what kind of moment it is
+        add(t)
+    if game:
+        add(game); add(game + "clips")
+    if streamer and not is_local:
+        add(streamer); add(streamer + "clips")
+    for t in base_tags:                                     # detected tags (often the game) - keep these
+        add(t.lstrip("#"))
+    for w in keywords(title or ""):                         # a couple of words actually in the clip
+        add(w)
+    for t in (GENERIC_STREAM if not is_local else ["myclips", "contentcreator"]):
+        add(t)
+    return picked[:limit]
+
+
 def keywords(transcript, streamer=""):
     """What the moment is about: words that get repeated (the raptor... the raptor...), not filler."""
     import collections

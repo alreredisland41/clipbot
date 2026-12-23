@@ -223,6 +223,20 @@ class Handler(BaseHTTPRequestHandler):
             "recent": list(control.LOG)[-6:],
         }
 
+    def add_hashtags(self, db, cid):
+        """On approval, refresh the clip's hashtags for reach (campaign clips keep their own)."""
+        from clipbot import writer
+        c = db.get_clip(cid)
+        if not c or c["campaign_id"]:                        # campaign captions stay compliant, untouched
+            return
+        is_local = not str(c["video"] or "").startswith(("twitch:", "kick:", "yt:"))
+        base = [t for t in (c["tags"] or "").split(",") if t]
+        tags = writer.choose_hashtags(c["title"], c["kind"] or "", c["streamer"], "", is_local, base)
+        # keep the written part of the description, swap the hashtag line at the end
+        body = "\n".join(ln for ln in (c["description"] or "").split("\n") if not ln.strip().startswith("#"))
+        desc = body.rstrip() + "\n\n" + " ".join(tags)
+        db.set_clip_fields(cid, description=desc, tags=",".join(t.lstrip("#") for t in tags))
+
     def campaigns_list(self, db):
         from clipbot import campaigns
         out = []
@@ -565,6 +579,8 @@ class Handler(BaseHTTPRequestHandler):
                 db.set_title(cid, t)
             else:
                 db.set_approval(cid, "approved" if what == "approve" else "rejected")
+                if what == "approve":
+                    self.add_hashtags(db, cid)       # pick reach hashtags now that it's going out
                 control.log(f"📱 short #{cid} {what}d")
                 control.jobs_wake.set()      # approved shorts upload right away, even mid-scan
             return
